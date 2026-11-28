@@ -1,0 +1,11 @@
+node_modules/
+.local/
+.expo/
+android/
+ios/
+dist/
+coverage/
+.env*
+!.env.example
+*.keystore
+*.jks

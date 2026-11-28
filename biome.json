@@ -1,0 +1,15 @@
+{
+  "files": {
+    "includes": [
+      "**",
+      "!!**/.local",
+      "!!**/android",
+      "!!**/ios",
+      "!!**/docs/handoff",
+      "!!**/package-lock.json"
+    ]
+  },
+  "formatter": { "enabled": true, "indentStyle": "space" },
+  "linter": { "enabled": true },
+  "javascript": { "formatter": { "semicolons": "asNeeded" } }
+}

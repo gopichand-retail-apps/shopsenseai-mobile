@@ -1,0 +1,2 @@
+ALTER TABLE products ADD COLUMN version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0);
+ALTER TABLE products ADD COLUMN archived_at TEXT;

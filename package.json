@@ -1,0 +1,48 @@
+{
+  "name": "shopsense-mobile",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "index.ts",
+  "packageManager": "npm@11.12.1",
+  "engines": {
+    "node": ">=24.15.0 <25"
+  },
+  "scripts": {
+    "api": "node server/main.ts",
+    "enroll": "node tools/enroll.ts",
+    "start": "expo start --dev-client --localhost --port 5772",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "test": "node --test tests/*.test.ts",
+    "coverage": "node --test --experimental-test-coverage --test-coverage-include=server/*.ts --test-coverage-include=shared/*.ts tests/*.test.ts",
+    "bundle:android": "expo export --platform android --output-dir .local/bundle-android",
+    "bundle:ios": "expo export --platform ios --output-dir .local/bundle-ios"
+  },
+  "dependencies": {
+    "@react-navigation/native": "7.5.2",
+    "@react-navigation/native-stack": "7.21.1",
+    "expo": "58.0.26",
+    "expo-crypto": "58.0.8",
+    "expo-dev-client": "58.0.21",
+    "expo-secure-store": "58.0.3",
+    "expo-splash-screen": "58.0.14",
+    "expo-system-ui": "58.0.7",
+    "react": "19.3.0",
+    "react-native": "0.88.1",
+    "react-native-safe-area-context": "5.11.1",
+    "react-native-screens": "4.30.1",
+    "zod": "4.6.7"
+  },
+  "overrides": {
+    "@expo/fingerprint": {
+      "minimatch": "11.0.1"
+    }
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.9",
+    "@types/node": "24.13.2",
+    "@types/react": "19.3.0",
+    "typescript": "6.0.3"
+  }
+}
