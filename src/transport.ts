@@ -8,17 +8,21 @@ import {
   loginResponse,
   type ProductChange,
   product,
+  type SaveRejection,
   type SearchInput,
+  saveRejection,
   searchResponse,
 } from "../shared/contracts.ts"
 
 export class CatalogError extends Error {
-  constructor(code: ErrorCode | "network") {
+  constructor(code: ErrorCode | "network", rejection?: SaveRejection) {
     super(code)
     this.code = code
+    this.rejection = rejection
   }
 
   readonly code: ErrorCode | "network"
+  readonly rejection?: SaveRejection
 }
 
 type Options = {
@@ -76,11 +80,18 @@ export function catalogClient(
       const body: unknown = await response.json()
       if (!response.ok) {
         const failure = apiError.safeParse(body)
+        if (
+          !failure.success ||
+          !statuses[failure.data.code].includes(response.status)
+        )
+          throw new CatalogError("failed")
+        const rejected = saveRejection.safeParse(failure.data.code)
         throw new CatalogError(
-          failure.success &&
-            statuses[failure.data.code].includes(response.status)
-            ? failure.data.code
-            : "failed",
+          failure.data.code,
+          rejected.success &&
+            (failure.data.saveRejected || response.status === 409)
+            ? rejected.data
+            : undefined,
         )
       }
       const parsed = schema.safeParse(body)

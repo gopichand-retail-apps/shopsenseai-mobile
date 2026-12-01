@@ -5,6 +5,7 @@ import {
   type CatalogCommand,
   type Entry,
   entry,
+  type SaveRejection,
   toMinorUnits,
 } from "../../shared/contracts"
 import { api, CatalogError } from "../api"
@@ -40,6 +41,12 @@ const invalid = {
 } satisfies Record<keyof Entry, CopyKey>
 const initial = { sku: "", name: "", priceMinor: "", unit: "", aisle: "" }
 const fields = Object.keys(initial) as (keyof Entry)[]
+const rejectionCopy = {
+  changed: "product.rejectedChanged",
+  missing: "product.rejectedMissing",
+  duplicate: "product.duplicate",
+  stale: "product.stale",
+} satisfies Record<SaveRejection, CopyKey>
 
 export function CreateScreen({ route, navigation }: Screen<"Create">) {
   const { locationId, productId, archive } = route.params
@@ -94,6 +101,7 @@ function CatalogForm({
   const { expire, canWrite } = useSession()
   const [form, setForm] = useState(initial)
   const [pending, setPending] = useState<CatalogCommand | null>(null)
+  const [rejection, setRejection] = useState<SaveRejection>()
   const [version, setVersion] = useState<number>()
   const [ready, setReady] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -169,7 +177,8 @@ function CatalogForm({
   }
 
   async function submit() {
-    if (saving.current || !ready || !canWrite(token, locationId)) return
+    if (saving.current || !ready || rejection || !canWrite(token, locationId))
+      return
     const proposal = pending ?? commandFromForm()
     if (!proposal) return
     const active = new AbortController()
@@ -206,31 +215,12 @@ function CatalogForm({
       if (!current()) return
       if (err instanceof CatalogError && err.code === "unauthenticated") {
         expire(token)
-      } else if (
-        command &&
-        err instanceof CatalogError &&
-        (err.code === "duplicate" || err.code === "stale")
-      ) {
-        try {
-          await journal.finish(command.operationId)
-          if (!current()) return
-          setPending(null)
-          setError(errorText(err))
-          if (
-            productId &&
-            (err.code === "stale" ||
-              !version ||
-              ("productId" in command && command.productId !== productId))
-          ) {
-            setReady(false)
-          }
-        } catch {
-          if (current()) setError("product.uncertain")
-        }
+      } else if (command && err instanceof CatalogError && err.rejection) {
+        setRejection(err.rejection)
       } else {
         const confirmedDenial =
           err instanceof CatalogError &&
-          ["denied", "rate", "changed"].includes(err.code)
+          (err.code === "denied" || err.code === "rate")
         setError(
           command && !confirmedDenial ? "product.uncertain" : errorText(err),
         )
@@ -240,6 +230,58 @@ function CatalogForm({
       if (!active.signal.aborted) setBusy(false)
     }
   }
+
+  async function acknowledgeRejection() {
+    if (
+      saving.current ||
+      !pending ||
+      !rejection ||
+      !canWrite(token, locationId)
+    )
+      return
+    const active = new AbortController()
+    delivery.current = active
+    const current = () => !active.signal.aborted && canWrite(token, locationId)
+    saving.current = true
+    setBusy(true)
+    setError(undefined)
+    try {
+      await secure.pending(subject, locationId).finish(pending.operationId)
+      if (!current()) return
+      setPending(null)
+      setRejection(undefined)
+      setReady(false)
+      if (navigation.isFocused()) navigation.popTo("Search", { locationId })
+    } catch {
+      if (current()) setError("product.couldNotClose")
+    } finally {
+      saving.current = false
+      if (!active.signal.aborted) setBusy(false)
+    }
+  }
+
+  if (pending && rejection)
+    return (
+      <Page>
+        <View style={layout.tight}>
+          <Copy kind="meta">{store}</Copy>
+          <Copy kind="title">{t("product.resolveSave")}</Copy>
+        </View>
+        <Copy kind="meta">
+          {t("product.reference", {
+            id: "item" in pending ? pending.item.sku : pending.productId,
+          })}
+        </Copy>
+        <Note warning>{t(rejectionCopy[rejection])}</Note>
+        <Copy>{t("product.closeExplanation")}</Copy>
+        {error && <Note warning>{t(error)}</Note>}
+        <Action
+          label={t("product.closeRejected")}
+          disabled={busy}
+          onPress={acknowledgeRejection}
+        />
+      </Page>
+    )
 
   const archiving = pending ? "archive" in pending : Boolean(archive)
   const editing = pending ? "productId" in pending : Boolean(productId)

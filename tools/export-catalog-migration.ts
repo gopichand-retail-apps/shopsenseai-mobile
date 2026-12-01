@@ -1,11 +1,15 @@
-import { realpathSync } from "node:fs"
+import { realpathSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import { nameSearchV1 } from "../server/name-search.ts"
 
 // Run against an isolated SQLite backup. The generated SQL contains staff password hashes.
 const input = process.argv[2]
-if (!input)
-  throw new Error("Provide the path to an isolated SQLite catalog backup")
+const output = process.argv[3]
+if (!input || !output)
+  throw new Error(
+    "Provide an isolated SQLite backup and a new file in protected storage",
+  )
 const filename = realpathSync(resolve(input))
 const db = new DatabaseSync(filename, { readOnly: true })
 const tables = [
@@ -19,9 +23,10 @@ const tables = [
 
 try {
   db.exec("BEGIN")
-  if (db.prepare("PRAGMA user_version").get()?.user_version !== 2)
+  const version = db.prepare("PRAGMA user_version").get()?.user_version
+  if (version !== 2 && version !== 3)
     throw new Error(
-      "Open a copy with the current SQLite API to migrate it to schema 2 first",
+      "Open a copy with the current SQLite API to migrate it before export",
     )
   if (
     db.prepare("PRAGMA integrity_check").get()?.integrity_check !== "ok" ||
@@ -31,7 +36,15 @@ try {
   const snapshot = Object.fromEntries(
     tables.map((table) => [
       table,
-      db.prepare(`SELECT * FROM ${table} ORDER BY 1`).all(),
+      db
+        .prepare(`SELECT * FROM ${table} ORDER BY 1`)
+        .all()
+        .map((row) => {
+          if (table !== "products") return row
+          if (typeof row.name !== "string")
+            throw new Error("Invalid product name")
+          return { ...row, name_search: nameSearchV1(row.name) }
+        }),
     ]),
   )
   db.exec("COMMIT")
@@ -52,7 +65,9 @@ try {
   END IF;`,
     )
     .join("\n")
-  process.stdout.write(`BEGIN;
+  writeFileSync(
+    output,
+    `BEGIN;
 SET LOCAL search_path = shopsense_catalog, pg_catalog;
 LOCK TABLE organizations, locations, staff, memberships, sessions, products, receipts IN ACCESS EXCLUSIVE MODE;
 DO $migration$
@@ -70,7 +85,9 @@ ${checks}
 END;
 $migration$;
 COMMIT;
-`)
+`,
+    { flag: "wx", mode: 0o600 },
+  )
 } finally {
   db.close()
 }

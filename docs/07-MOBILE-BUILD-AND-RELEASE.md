@@ -28,6 +28,30 @@ adb -s emulator-5594 shell am start -a android.intent.action.VIEW -d 'exp+shopse
 
 On shutdown stop only the locally owned API and Metro. Remove only these two mappings. SQLite persists in `.local/shopsense-mobile.sqlite`. Retain it for reopening the scenario.
 
-For staging or release, set `EXPO_PUBLIC_SHOPSENSE_PROFILE` to `staging` or `release` and supply the matching `EXPO_PUBLIC_SHOPSENSE_STAGING_ORIGIN` or `EXPO_PUBLIC_SHOPSENSE_RELEASE_ORIGIN`. Use the approved, distinct HTTPS origins. Rebuild in a clean disposable source directory so the generated package, scheme, native network policy and JavaScript profile agree. Staging uses `com.shopsensemobile.app.staging`. The release candidate uses `com.shopsensemobile.app`, subject to the owner's Play record. Expo's debug-signing default is removed from generated release build types. Review the generated manifest and use the local Gradle `:app:bundleRelease -PreactNativeArchitectures=arm64-v8a` task. The owner signs the resulting unsigned bundle through their protected workflow and verifies the package, target SDK, version code, signing fingerprint, ARM64 libraries, 16 KB alignment and SHA-256 before distribution. [Play App Signing](https://support.google.com/googleplay/android-developer/answer/9842756) · [Android page sizes](https://developer.android.com/guide/practices/page-sizes)
-
 On Mac, use a compatible Xcode to build the native iOS target. Windows JavaScript exports establish bundling only. [Expo local development](https://docs.expo.dev/guides/local-app-development/)
+
+## Android release and rehearsal
+
+Use a clean source export and `npm ci`. Set `EXPO_NO_TELEMETRY=1` and `EXPO_NO_DOTENV=1`. Select the Expo profile with `EXPO_PUBLIC_SHOPSENSE_PROFILE` and set an explicit `SHOPSENSE_ANDROID_VERSION_CODE`.
+
+| Profile   | HTTPS origin setting                                                             | Android package                                        |
+| --------- | -------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| Staging   | `EXPO_PUBLIC_SHOPSENSE_STAGING_ORIGIN`, an approved origin distinct from release | `com.shopsensemobile.app.staging`                      |
+| Release   | `EXPO_PUBLIC_SHOPSENSE_RELEASE_ORIGIN`, the approved production origin           | `SHOPSENSE_RELEASE_PACKAGE`, confirm with Play Console |
+| Rehearsal | `EXPO_PUBLIC_SHOPSENSE_REHEARSAL_ORIGIN=https://10.0.2.2:58443`                  | `com.shopsensemobile.app.rehearsal`                    |
+
+Supply `SHOPSENSE_KEYSTORE`, `SHOPSENSE_STORE_PASSWORD`, `SHOPSENSE_KEY_ALIAS` and `SHOPSENSE_KEY_PASSWORD` from protected build storage. For rehearsal supply the public local CA file with `SHOPSENSE_REHEARSAL_CA_FILE`. Production uses Android system trust. Prebuild separately for each profile with `expo prebuild --platform android --clean --no-install`, then run `:app:bundleRelease -PreactNativeArchitectures=arm64-v8a` with the Windows CMake init script above.
+
+Inspect the merged permissions, embedded JavaScript, signing fingerprint, version and SHA-256. Validate with bundletool and check ZIP alignment and each native ELF load segment. Google Play requires target API 36 or later for mobile submissions. The owner confirms the upload certificate, package and highest used code in Play Console. The app-signing certificate governs updates to Play-installed copies. [Android target API](https://support.google.com/googleplay/android-developer/answer/11926878) · [Android page sizes](https://developer.android.com/guide/practices/page-sizes) · [Play App Signing](https://support.google.com/googleplay/android-developer/answer/9842756)
+
+## Store listing draft
+
+**Short description.** Search and maintain an authorized retail store catalog.
+
+| Listing promise                                    | User journey                                                                                            |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Search by product name or exact SKU                | Sign in with a store-issued account, pick a granted location, and run a standard search.                |
+| See manually maintained product prices and details | Open a result to see the USD price, store, source, update time and unknown availability.                |
+| Maintain a catalog with steward access             | Add, correct or archive a product. Return to the same account and store to recover an interrupted save. |
+
+Provide dedicated synthetic steward and associate accounts for reviewers through Play Console App access. Include a sample SKU, an authorized store and instructions for a product correction and recovery. Confirm reachability on an ordinary network, complete content rating and audience, and verify account-specific test requirements in Play Console before rollout. [Play testing requirements](https://support.google.com/googleplay/android-developer/answer/14151465)

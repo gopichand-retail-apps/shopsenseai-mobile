@@ -1,10 +1,4 @@
-import {
-  createHash,
-  randomBytes,
-  randomUUID,
-  scrypt,
-  timingSafeEqual,
-} from "node:crypto"
+import { randomBytes, randomUUID } from "node:crypto"
 import type { DatabaseSync } from "node:sqlite"
 import {
   type Identity,
@@ -15,22 +9,13 @@ import {
 import { transaction } from "./database.ts"
 import { ApiFailure } from "./errors.ts"
 
-const ttl = 8 * 60 * 60 * 1000
-const tokenPattern = /^Bearer ([a-f0-9]{64})$/
-const hash = (token: string) => createHash("sha256").update(token).digest("hex")
-const dummySalt = randomBytes(16).toString("hex")
-
-function derivePassword(password: string, salt: string) {
-  return new Promise<Buffer>((resolve, reject) => {
-    scrypt(
-      password,
-      salt,
-      64,
-      { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 },
-      (error, derived) => (error ? reject(error) : resolve(derived)),
-    )
-  })
-}
+import {
+  derivePassword,
+  hash,
+  sessionTtl,
+  tokenHashFromHeader,
+  verifyPassword,
+} from "./session-crypto.ts"
 
 function profile(db: DatabaseSync, staffId: string): Identity {
   const staff = db
@@ -56,15 +41,12 @@ export async function login(
       "SELECT id, salt, password_hash FROM staff WHERE username = ? AND active = 1",
     )
     .get(credentials.username)
-  const candidate = await derivePassword(
+  const valid = await verifyPassword(
     credentials.password,
-    String(row?.salt ?? dummySalt),
+    row?.salt,
+    row?.password_hash,
   )
-  const expected = row
-    ? Buffer.from(String(row.password_hash), "hex")
-    : Buffer.alloc(64)
-  const matches = timingSafeEqual(candidate, expected)
-  if (!row || !matches) throw new ApiFailure(401, "unauthenticated")
+  if (!row || !valid) throw new ApiFailure(401, "unauthenticated")
 
   const staffId = String(row.id)
   const token = randomBytes(32).toString("hex")
@@ -81,7 +63,7 @@ export async function login(
     db.prepare("INSERT INTO sessions VALUES (?, ?, ?)").run(
       hash(token),
       staffId,
-      now + ttl,
+      now + sessionTtl,
     )
     return loginResponse.parse({ ...verified, token })
   })
@@ -91,9 +73,7 @@ export function authenticate(
   db: DatabaseSync,
   authorization: string | undefined,
 ) {
-  const token = tokenPattern.exec(authorization ?? "")?.[1]
-  if (!token) throw new ApiFailure(401, "unauthenticated")
-  const tokenHash = hash(token)
+  const tokenHash = tokenHashFromHeader(authorization)
   const session = db
     .prepare(`
     SELECT s.staff_id FROM sessions s JOIN staff u ON s.staff_id = u.id

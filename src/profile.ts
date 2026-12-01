@@ -12,6 +12,7 @@ const origins = {
   development: process.env.EXPO_PUBLIC_SHOPSENSE_DEVELOPMENT_ORIGIN,
   staging: process.env.EXPO_PUBLIC_SHOPSENSE_STAGING_ORIGIN,
   release: process.env.EXPO_PUBLIC_SHOPSENSE_RELEASE_ORIGIN,
+  rehearsal: process.env.EXPO_PUBLIC_SHOPSENSE_REHEARSAL_ORIGIN,
 }
 const selectedOrigin = profile
   ? apiOrigin(profile, origins[profile])

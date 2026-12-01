@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import {
   AndroidConfig,
@@ -7,7 +7,10 @@ import {
   withDangerousMod,
 } from "expo/config-plugins"
 
-export default function withPrivateBackup(config, { development }) {
+export default function withPrivateBackup(
+  config,
+  { development, rehearsalCa },
+) {
   config = withAndroidManifest(config, (mod) => {
     const app = AndroidConfig.Manifest.getMainApplicationOrThrow(mod.modResults)
     app.$["android:allowBackup"] = "false"
@@ -20,11 +23,28 @@ export default function withPrivateBackup(config, { development }) {
   config = withAppBuildGradle(config, (mod) => {
     const template =
       /(release\s*\{[^}]*?)\bsigningConfig signingConfigs\.debug\r?\n/
-    const unsigned = "// ShopSense release is unsigned until owner signing."
+    const marker = "// ShopSense release signing"
+    const signing = development
+      ? `${marker} disabled for this profile`
+      : `${marker}
+            def releaseSecrets = ["SHOPSENSE_KEYSTORE", "SHOPSENSE_STORE_PASSWORD", "SHOPSENSE_KEY_ALIAS", "SHOPSENSE_KEY_PASSWORD"]
+                .collectEntries { name -> [(name): providers.environmentVariable(name).orNull] }
+            if (releaseSecrets.values().any { !it } || !file(releaseSecrets.SHOPSENSE_KEYSTORE).isFile()) {
+                throw new GradleException("Set the four ShopSense signing settings in protected build storage.")
+            }
+            signingConfig signingConfigs.create("shopsenseRelease") {
+                storeFile file(releaseSecrets.SHOPSENSE_KEYSTORE)
+                storePassword releaseSecrets.SHOPSENSE_STORE_PASSWORD
+                keyAlias releaseSecrets.SHOPSENSE_KEY_ALIAS
+                keyPassword releaseSecrets.SHOPSENSE_KEY_PASSWORD
+            }`
     const source = mod.modResults.contents
     if (template.test(source))
-      mod.modResults.contents = source.replace(template, `$1${unsigned}\n`)
-    else if (!source.includes(unsigned))
+      mod.modResults.contents = source.replace(
+        template,
+        (_, start) => `${start}${signing}\n`,
+      )
+    else if (!source.includes(marker))
       throw new Error("Review Expo release signing template")
     return mod
   })
@@ -40,11 +60,19 @@ export default function withPrivateBackup(config, { development }) {
         "xml",
       )
       mkdirSync(dir, { recursive: true })
+      if (rehearsalCa) {
+        const raw = join(dir, "..", "raw")
+        mkdirSync(raw, { recursive: true })
+        copyFileSync(rehearsalCa, join(raw, "shopsense_rehearsal_ca.pem"))
+      }
       writeFileSync(
         join(dir, "shopsense_network.xml"),
         '<network-security-config><base-config cleartextTrafficPermitted="false" />' +
           (development
-            ? '<domain-config cleartextTrafficPermitted="true"><domain>127.0.0.1</domain></domain-config>'
+            ? '<domain-config cleartextTrafficPermitted="true"><domain includeSubdomains="false">127.0.0.1</domain></domain-config>'
+            : "") +
+          (rehearsalCa
+            ? '<domain-config><domain includeSubdomains="false">10.0.2.2</domain><trust-anchors><certificates src="@raw/shopsense_rehearsal_ca" /></trust-anchors></domain-config>'
             : "") +
           "</network-security-config>",
       )

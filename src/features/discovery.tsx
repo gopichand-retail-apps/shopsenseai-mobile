@@ -3,6 +3,7 @@ import { useCallback, useRef, useState } from "react"
 import { FlatList, Pressable, useWindowDimensions, View } from "react-native"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import {
+  nameQueryInputLimit,
   type Product,
   type SearchInput,
   type SearchResult,
@@ -93,7 +94,18 @@ function useCatalog(locationId: string, token: string) {
       setResult(undefined)
       try {
         const data = await api.search(locationId, token, input, active.signal)
-        if (!active.signal.aborted) setResult(data)
+        if (active.signal.aborted) return
+        // An unfiltered result also establishes presence on an older API.
+        if (
+          data.hasActiveProducts === undefined &&
+          input.kind === "text" &&
+          input.query === "" &&
+          input.maxPriceMinor === undefined
+        ) {
+          setResult({ ...data, hasActiveProducts: data.products.length > 0 })
+        } else {
+          setResult(data)
+        }
       } catch (err) {
         if (active.signal.aborted) return
         if (err instanceof CatalogError && err.code === "unauthenticated")
@@ -189,7 +201,7 @@ export function SearchScreen({ route, navigation }: Screen<"Search">) {
       <Field
         label={t(kind === "exact" ? "product.sku" : "search.query")}
         value={query}
-        maxLength={80}
+        maxLength={kind === "text" ? nameQueryInputLimit : 80}
         onChangeText={setQuery}
         autoCorrect={kind === "text"}
         autoCapitalize={kind === "exact" ? "characters" : "none"}
@@ -217,6 +229,8 @@ export function SearchScreen({ route, navigation }: Screen<"Search">) {
     </View>
   )
 
+  const catalogEmpty =
+    result && !(result.hasActiveProducts ?? result.catalogVersion > 0)
   const summary = (
     <View style={layout.tight}>
       <Copy kind="heading">{t("search.results")}</Copy>
@@ -240,15 +254,17 @@ export function SearchScreen({ route, navigation }: Screen<"Search">) {
       )}
       {result && result.products.length === 0 && (
         <Note>
-          {t(
-            result.catalogVersion === 0
-              ? "search.emptyCatalog"
-              : "search.noMatches",
-          )}
+          {t(catalogEmpty ? "search.emptyCatalog" : "search.noMatches")}
         </Note>
       )}
-      {result && result.catalogVersion === 0 && site.role === "steward" && (
-        <Copy kind="meta">{t("search.emptySteward")}</Copy>
+      {catalogEmpty && (
+        <Copy kind="meta">
+          {t(
+            site.role === "steward"
+              ? "search.emptySteward"
+              : "search.emptyAssociate",
+          )}
+        </Copy>
       )}
       {result && result.products.length > 0 && (
         <Note>
