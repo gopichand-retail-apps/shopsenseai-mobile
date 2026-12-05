@@ -201,7 +201,13 @@ test("empty catalog, two commits, scoped exact lookup, fresh sessions, and resto
     )
     assert.deepEqual(
       searchResponse.parse(await call(root, search, 200, readAll, token)),
-      { mode: "standard", catalogVersion: 0, products: [], truncated: false },
+      {
+        mode: "standard",
+        catalogVersion: 0,
+        hasActiveProducts: false,
+        products: [],
+        truncated: false,
+      },
     )
     assert.equal(
       apiError.parse(await call(root, products, 403, cmd, associate.token))
@@ -266,6 +272,7 @@ test("empty catalog, two commits, scoped exact lookup, fresh sessions, and resto
       await call(root, search, 200, exact, associate.token),
     )
     assert.deepEqual(original.products, [{ ...first.product, match: "sku" }])
+    assert.equal(original.hasActiveProducts, true)
     assert.deepEqual(
       searchResponse.parse(
         await call(root, search, 200, { ...exact, maxPriceMinor: 1200 }, token),
@@ -631,6 +638,7 @@ test("SQLite v1 upgrades in place and corrections and archives preserve versions
     const failed = race.find((result) => result.status === "rejected")
     assert.ok(failed?.reason instanceof CatalogError)
     assert.equal(failed.reason.code, "stale")
+    assert.equal(failed.reason.rejection, "stale")
     const committed = race[0]?.status === "fulfilled" ? correction : competing
     const revised = await api.change(site, token, committed)
     assert.equal(revised.catalogVersion, 2)

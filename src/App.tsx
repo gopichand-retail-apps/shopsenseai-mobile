@@ -14,6 +14,7 @@ import {
 } from "react"
 import { AppState, StatusBar } from "react-native"
 import { SafeAreaProvider } from "react-native-safe-area-context"
+import type { IdentityProvider } from "../shared/federation"
 import { api, CatalogError } from "./api"
 import { t } from "./content"
 import { LocationsScreen, SignInScreen } from "./features/access"
@@ -21,7 +22,8 @@ import { CreateScreen } from "./features/create"
 import { ProductScreen, SearchScreen } from "./features/discovery"
 import type { Routes } from "./navigation"
 import { secure } from "./platform/secure"
-import { origin } from "./profile"
+import { workforce } from "./platform/workforce"
+import { federation, origin } from "./profile"
 import { type Session, SessionContext } from "./session"
 import { Action, Loading, Note, Page, useColors } from "./ui"
 
@@ -76,10 +78,12 @@ function Workspace() {
       resumeRequest.current?.abort()
       applySession(null)
       setPhase("load")
-      if (revoke) void api.logout(revoke).catch(() => undefined)
+      const revokeSession = federation ? workforce.revoke : api.logout
+      if (revoke) void revokeSession(revoke).catch(() => undefined)
       try {
         // The credential and the pending command have independent lifetimes.
-        await secure.forgetToken()
+        if (federation) await workforce.forget()
+        else await secure.forgetToken()
         setPhase("ready")
       } catch {
         setPhase("signout")
@@ -115,11 +119,17 @@ function Workspace() {
     const current = () =>
       version === sessionVersion.current && !controller.signal.aborted
     try {
-      const token = await secure.token()
+      const hosted = federation ? await workforce.access() : undefined
+      const token = federation ? hosted?.access_token : await secure.token()
       if (!current()) return
       if (token) {
         const actor = await api.me(token, controller.signal)
-        if (current()) applySession({ actor, token })
+        if (current())
+          applySession({
+            actor,
+            token,
+            expiresAt: hosted && hosted.expires_at * 1000,
+          })
       } else {
         applySession(null)
       }
@@ -137,6 +147,24 @@ function Workspace() {
     }
   }, [applySession, clearSession])
 
+  const deny = useCallback(
+    (token: string, locationId: string) => {
+      const current = validSession.current
+      if (!current || current.token !== token) return
+      applySession({
+        ...current,
+        actor: {
+          ...current.actor,
+          locations: current.actor.locations.filter(
+            (site) => site.id !== locationId,
+          ),
+        },
+      })
+      void resume()
+    },
+    [applySession, resume],
+  )
+
   useEffect(() => {
     if (!origin) return
     void resume()
@@ -150,12 +178,40 @@ function Workspace() {
     }
   }, [resume])
 
+  useEffect(() => {
+    if (!session?.expiresAt) return
+    const timer = setTimeout(
+      () => void resume(),
+      Math.max(0, session.expiresAt - Date.now() - 25_000),
+    )
+    return () => clearTimeout(timer)
+  }, [resume, session?.expiresAt])
+
   async function login(username: string, password: string) {
     sessionVersion.current += 1
     resumeRequest.current?.abort()
     const { token, ...actor } = await api.login({ username, password })
     await secure.saveToken(token)
     applySession({ actor, token })
+  }
+
+  async function loginProvider(provider: IdentityProvider) {
+    sessionVersion.current += 1
+    resumeRequest.current?.abort()
+    const session = await workforce.signIn(provider)
+    if (!session) return
+    try {
+      const actor = await api.me(session.access_token)
+      await workforce.accept(session)
+      applySession({
+        actor,
+        token: session.access_token,
+        expiresAt: session.expires_at * 1000,
+      })
+    } catch (error) {
+      void workforce.revoke(session.access_token).catch(() => undefined)
+      throw error
+    }
   }
 
   async function logout() {
@@ -214,7 +270,7 @@ function Workspace() {
   }
   return (
     <SessionContext.Provider
-      value={{ session, login, logout, expire, canWrite }}
+      value={{ session, login, loginProvider, logout, expire, deny, canWrite }}
     >
       <StatusBar barStyle={colors.dark ? "light-content" : "dark-content"} />
       <NavigationContainer theme={theme}>

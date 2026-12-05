@@ -17,7 +17,8 @@
     "test": "node --test tests/*.test.ts",
     "coverage": "node --test --experimental-test-coverage --test-coverage-include=server/*.ts --test-coverage-include=shared/*.ts tests/*.test.ts",
     "bundle:android": "expo export --platform android --output-dir .local/bundle-android",
-    "bundle:ios": "expo export --platform ios --output-dir .local/bundle-ios"
+    "bundle:ios": "expo export --platform ios --output-dir .local/bundle-ios",
+    "api:hosted": "node server/hosted.ts"
   },
   "dependencies": {
     "@react-navigation/native": "7.5.2",
@@ -28,6 +29,9 @@
     "expo-secure-store": "58.0.3",
     "expo-splash-screen": "58.0.14",
     "expo-system-ui": "58.0.7",
+    "expo-web-browser": "58.1.0",
+    "jose": "6.2.19",
+    "pg": "8.23.1",
     "react": "19.3.0",
     "react-native": "0.88.1",
     "react-native-safe-area-context": "5.11.1",
@@ -35,13 +39,15 @@
     "zod": "4.6.7"
   },
   "overrides": {
+    "cross-spawn": "7.1.2",
     "@expo/fingerprint": {
-      "minimatch": "11.0.1"
+      "minimatch": "11.0.10"
     }
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
     "@types/node": "24.13.2",
+    "@types/pg": "8.23.1",
     "@types/react": "19.3.0",
     "typescript": "6.0.3"
   }

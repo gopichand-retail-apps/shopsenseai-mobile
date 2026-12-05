@@ -1,12 +1,17 @@
 import { mkdirSync, readFileSync } from "node:fs"
 import { dirname, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import { nameSearchV1 } from "./name-search.ts"
 
-export const localFile = resolve(
-  import.meta.dirname,
-  "../.local/shopsense-mobile.sqlite",
-)
-const migrations = ["001-catalog.sql", "002-product-versions.sql"].map((file) =>
+const configuredFile = process.env.SHOPSENSE_SQLITE_FILE
+export const localFile = configuredFile
+  ? resolve(configuredFile)
+  : resolve(import.meta.dirname, "../.local/shopsense-mobile.sqlite")
+const migrations = [
+  "001-catalog.sql",
+  "002-product-versions.sql",
+  "003-canonical-name-search.sql",
+].map((file) =>
   readFileSync(new URL(`../migrations/${file}`, import.meta.url), "utf8"),
 )
 
@@ -31,6 +36,9 @@ export function openDatabase(path: string) {
   const db = new DatabaseSync(path, { timeout: 500 })
   try {
     db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")
+    db.function("catalog_name_search_v1", { deterministic: true }, (name) =>
+      nameSearchV1(String(name)),
+    )
     transaction(db, () => {
       const version = db.prepare("PRAGMA user_version").get()?.user_version
       if (

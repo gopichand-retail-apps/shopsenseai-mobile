@@ -3,6 +3,7 @@ import { useCallback, useRef, useState } from "react"
 import { FlatList, Pressable, useWindowDimensions, View } from "react-native"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import {
+  nameQueryInputLimit,
   type Product,
   type SearchInput,
   type SearchResult,
@@ -10,7 +11,13 @@ import {
   toMinorUnits,
 } from "../../shared/contracts"
 import { api, CatalogError } from "../api"
-import { type CopyKey, formatTime, price, t } from "../content"
+import {
+  availabilityText,
+  type CopyKey,
+  formatTime,
+  price,
+  t,
+} from "../content"
 import type { Screen } from "../navigation"
 import { useSession } from "../session"
 import {
@@ -75,7 +82,7 @@ function ProductRow({
 }
 
 function useCatalog(locationId: string, token: string) {
-  const { expire } = useSession()
+  const { deny, expire } = useSession()
   const [result, setResult] = useState<SearchResult>()
   const [blockingError, setBlockingError] = useState<CopyKey>()
   const [busy, setBusy] = useState(true)
@@ -93,17 +100,30 @@ function useCatalog(locationId: string, token: string) {
       setResult(undefined)
       try {
         const data = await api.search(locationId, token, input, active.signal)
-        if (!active.signal.aborted) setResult(data)
+        if (active.signal.aborted) return
+        // An unfiltered result also establishes presence on an older API.
+        if (
+          data.hasActiveProducts === undefined &&
+          input.kind === "text" &&
+          input.query === "" &&
+          input.maxPriceMinor === undefined
+        ) {
+          setResult({ ...data, hasActiveProducts: data.products.length > 0 })
+        } else {
+          setResult(data)
+        }
       } catch (err) {
         if (active.signal.aborted) return
         if (err instanceof CatalogError && err.code === "unauthenticated")
           expire(token)
+        else if (err instanceof CatalogError && err.code === "denied")
+          deny(token, locationId)
         else setBlockingError(errorText(err))
       } finally {
         if (!active.signal.aborted) setBusy(false)
       }
     },
-    [expire, locationId, token],
+    [deny, expire, locationId, token],
   )
   useFocusEffect(
     useCallback(() => {
@@ -189,7 +209,7 @@ export function SearchScreen({ route, navigation }: Screen<"Search">) {
       <Field
         label={t(kind === "exact" ? "product.sku" : "search.query")}
         value={query}
-        maxLength={80}
+        maxLength={kind === "text" ? nameQueryInputLimit : 80}
         onChangeText={setQuery}
         autoCorrect={kind === "text"}
         autoCapitalize={kind === "exact" ? "characters" : "none"}
@@ -217,6 +237,8 @@ export function SearchScreen({ route, navigation }: Screen<"Search">) {
     </View>
   )
 
+  const catalogEmpty =
+    result && !(result.hasActiveProducts ?? result.catalogVersion > 0)
   const summary = (
     <View style={layout.tight}>
       <Copy kind="heading">{t("search.results")}</Copy>
@@ -240,21 +262,25 @@ export function SearchScreen({ route, navigation }: Screen<"Search">) {
       )}
       {result && result.products.length === 0 && (
         <Note>
-          {t(
-            result.catalogVersion === 0
-              ? "search.emptyCatalog"
-              : "search.noMatches",
-          )}
+          {t(catalogEmpty ? "search.emptyCatalog" : "search.noMatches")}
         </Note>
       )}
-      {result && result.catalogVersion === 0 && site.role === "steward" && (
-        <Copy kind="meta">{t("search.emptySteward")}</Copy>
+      {catalogEmpty && (
+        <Copy kind="meta">
+          {t(
+            site.role === "steward"
+              ? "search.emptySteward"
+              : "search.emptyAssociate",
+          )}
+        </Copy>
       )}
       {result && result.products.length > 0 && (
         <Note>
-          {t(result.truncated ? "search.more" : "search.count", {
-            count: result.products.length,
-          })}
+          {result.products.length === 1
+            ? t("search.one")
+            : t(result.truncated ? "search.more" : "search.count", {
+                count: result.products.length,
+              })}
         </Note>
       )}
     </View>
@@ -306,7 +332,7 @@ export function SearchScreen({ route, navigation }: Screen<"Search">) {
 
 export function ProductScreen({ route, navigation }: Screen<"Product">) {
   const { locationId, productId, saved } = route.params
-  const { session, expire } = useSession()
+  const { session, deny, expire } = useSession()
   const token = session?.token ?? ""
   const [item, setItem] = useState<Product>()
   const [error, setError] = useState<CopyKey>()
@@ -330,9 +356,11 @@ export function ProductScreen({ route, navigation }: Screen<"Product">) {
         if (current.signal.aborted) return
         if (err instanceof CatalogError && err.code === "unauthenticated")
           expire(token)
+        else if (err instanceof CatalogError && err.code === "denied")
+          deny(token, locationId)
         else setError(errorText(err))
       })
-  }, [allowed, expire, locationId, productId, token])
+  }, [allowed, deny, expire, locationId, productId, token])
   useFocusEffect(
     useCallback(() => {
       loadDetail()
@@ -374,7 +402,18 @@ export function ProductScreen({ route, navigation }: Screen<"Product">) {
               label="product.aisleDetail"
               value={item.aisle ?? t("product.unrecorded")}
             />
-            <Fact label="product.stock" value={t("product.stockUnknown")} />
+            <Fact label="product.stock" value={availabilityText(item.stock)} />
+            {item.stock && (
+              <Fact
+                label="product.stockEvidence"
+                value={t("product.stockObserved", {
+                  onHand: item.stock.onHand,
+                  reserved: item.stock.reserved,
+                  unit: item.stock.unit,
+                  date: formatTime(item.stock.observedAt),
+                })}
+              />
+            )}
             <Fact label="product.source" value={t("product.manual")} />
             <Fact label="product.updated" value={formatTime(item.updatedAt)} />
             {item.archivedAt && (
