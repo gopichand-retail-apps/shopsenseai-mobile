@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs"
 import pg from "pg"
+import { issuerUrl } from "../shared/federation.ts"
 import { apiOrigin } from "../shared/profiles.mjs"
+import { verifyFederation } from "./federated-identity.ts"
 import { createHttpApi } from "./http.ts"
 import { postgresStore } from "./postgres-catalog.ts"
 
@@ -15,6 +17,10 @@ function start() {
   if (profile !== "staging" && profile !== "release" && profile !== "rehearsal")
     throw new Error("Select a hosted ShopSense API profile")
   const rehearsal = profile === "rehearsal"
+  const issuer = rehearsal
+    ? undefined
+    : issuerUrl(required("SHOPSENSE_AUTH_ISSUER"))
+  if (!rehearsal && !issuer) throw new Error("Invalid workforce issuer")
   const origin = apiOrigin(profile, required("SHOPSENSE_PUBLIC_ORIGIN"))
   if (!origin) throw new Error("Invalid ShopSense public origin")
   const database = new URL(required("SHOPSENSE_DATABASE_URL"))
@@ -66,10 +72,16 @@ function start() {
   pool.on("error", () =>
     console.error(JSON.stringify({ outcome: "idle_database_error" })),
   )
-  const server = createHttpApi(postgresStore(pool), undefined, {
-    authority: new URL(origin).host,
-    tls,
-  })
+  const server = createHttpApi(
+    postgresStore(pool, {
+      verify: issuer ? verifyFederation(issuer) : undefined,
+    }),
+    undefined,
+    {
+      authority: new URL(origin).host,
+      tls,
+    },
+  )
   server.once("error", () => {
     console.error(JSON.stringify({ outcome: "listen_failed" }))
     void pool.end()

@@ -42,6 +42,8 @@ Use a clean source export and `npm ci`. Set `EXPO_NO_TELEMETRY=1` and `EXPO_NO_D
 
 Supply `SHOPSENSE_KEYSTORE`, `SHOPSENSE_STORE_PASSWORD`, `SHOPSENSE_KEY_ALIAS` and `SHOPSENSE_KEY_PASSWORD` from protected build storage. For rehearsal supply the public local CA file with `SHOPSENSE_REHEARSAL_CA_FILE`. Production uses Android system trust. Prebuild separately for each profile with `expo prebuild --platform android --clean --no-install`, then run `:app:bundleRelease -PreactNativeArchitectures=arm64-v8a` with the Windows CMake init script above.
 
+Staging and release also require `EXPO_PUBLIC_SHOPSENSE_AUTH_ISSUER`, the matching publishable `EXPO_PUBLIC_SHOPSENSE_AUTH_KEY` and `EXPO_PUBLIC_SHOPSENSE_AUTH_PROVIDERS`. Check that the generated app has the environment's callback scheme and that its configured providers match the approved Auth issuer. Validate provider cancellation and return on an installed staging build. [Issuer setup and enrollment](03-ARCHITECTURE.md#6-workforce-identity-and-producer-contracts)
+
 Inspect the merged permissions, embedded JavaScript, signing fingerprint, version and SHA-256. Validate with bundletool and check ZIP alignment and each native ELF load segment. Google Play requires target API 36 or later for mobile submissions. The owner confirms the upload certificate, package and highest used code in Play Console. The app-signing certificate governs updates to Play-installed copies. [Android target API](https://support.google.com/googleplay/android-developer/answer/11926878) · [Android page sizes](https://developer.android.com/guide/practices/page-sizes) · [Play App Signing](https://support.google.com/googleplay/android-developer/answer/9842756)
 
 ## Store listing draft

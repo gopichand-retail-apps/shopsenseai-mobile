@@ -98,7 +98,7 @@ function CatalogForm({
   retry: () => void
 }) {
   const { locationId, productId, archive } = route.params
-  const { expire, canWrite } = useSession()
+  const { expire, deny, canWrite } = useSession()
   const [form, setForm] = useState(initial)
   const [pending, setPending] = useState<CatalogCommand | null>(null)
   const [rejection, setRejection] = useState<SaveRejection>()
@@ -145,6 +145,8 @@ function CatalogForm({
         if (active.signal.aborted) return
         if (err instanceof CatalogError && err.code === "unauthenticated")
           expire(token)
+        else if (err instanceof CatalogError && err.code === "denied")
+          deny(token, locationId)
         else setError(errorText(err))
       }
     }
@@ -153,7 +155,7 @@ function CatalogForm({
       active.abort()
       delivery.current?.abort()
     }
-  }, [canWrite, expire, locationId, productId, subject, token])
+  }, [canWrite, deny, expire, locationId, productId, subject, token])
 
   function commandFromForm(): CatalogCommand | undefined {
     const target =
@@ -215,15 +217,13 @@ function CatalogForm({
       if (!current()) return
       if (err instanceof CatalogError && err.code === "unauthenticated") {
         expire(token)
+      } else if (err instanceof CatalogError && err.code === "denied") {
+        deny(token, locationId)
       } else if (command && err instanceof CatalogError && err.rejection) {
         setRejection(err.rejection)
       } else {
-        const confirmedDenial =
-          err instanceof CatalogError &&
-          (err.code === "denied" || err.code === "rate")
-        setError(
-          command && !confirmedDenial ? "product.uncertain" : errorText(err),
-        )
+        const rateLimited = err instanceof CatalogError && err.code === "rate"
+        setError(command && !rateLimited ? "product.uncertain" : errorText(err))
       }
     } finally {
       saving.current = false

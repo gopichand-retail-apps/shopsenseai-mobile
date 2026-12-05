@@ -1,74 +1,146 @@
 # ShopSense AI Mobile architecture
 
-## 1. Product and ownership
+- [Ownership and components](#1-ownership-and-components)
+- [Native navigation and use cases](#2-native-navigation-and-use-cases)
+- [Scoped discovery](#3-scoped-discovery)
+- [Catalog writes and recovery](#4-catalog-writes-and-recovery)
+- [Storage and environments](#5-storage-and-environments)
+- [Workforce identity and producer contracts](#6-workforce-identity-and-producer-contracts)
+- [Walkthrough and extension](#7-walkthrough-and-extension)
 
-V3 design approved November 24, 2026. P0 is a synthetic standalone namespace owned by this app. A separate catalog is necessary because the current shopper API offers product and search operations, but its organization-bound runtime credential provides no verified staff/location grant for mobile. The original server's route table includes `GET /api/v1/catalog`, `POST /api/v1/search` and `POST /api/v1/feedback`. Its `recommendations.mjs` grounds selected candidate IDs and `gemini-provider.mjs` calls REST `generateContent` server-side. This mobile slice makes no AI calls.
+## 1. Ownership and components
 
-| External domain                | Integration decision                                                                        |
-| ------------------------------ | ------------------------------------------------------------------------------------------- |
-| Original ShopSense search      | Future read adapter after approved staff identity and contract tests                        |
-| CommerceHub offers and catalog | Canonical in connected mode. Require source ID/version mapping and a scoped read projection |
-| StockSync availability         | Canonical in connected mode. Require a dated observation to assert stock                    |
-| Platform identity              | Require verified issuer and store membership before shared use                              |
-
-## 2. Components and data flow
+ShopSense owns its standalone catalog, locally keyed product records, store grants, receipts and discovery results. On connected deployments CommerceHub would own products and offers and StockSync would own each inventory observation. TeamFlow owns the workforce-member reference. The original shopper-facing ShopSense API exposes catalog, search and feedback endpoints and has server-side Gemini ranking. It has a different access contract. This mobile service runs deterministic search without sending queries to a model.
 
 ```mermaid
 flowchart LR
-  Staff[Associate or steward] --> Native[React Native native stack]
-  Native --> Secure[OS keychain or keystore]
-  Native -->|Loopback HTTP| API[Node HTTP and Zod]
-  API --> Identity[Sessions and store grants]
-  API --> Catalog[Catalog queries and writes]
-  Identity --> Store[(App-owned SQLite)]
-  Catalog --> Store
+  Staff[Associate or steward] --> Native[React Native]
+  Native --> Secure[SecureStore]
+  Native -->|HTTP on development loopback| Local[Local Node API]
+  Local --> SQLite[(Private SQLite)]
+  Native -->|HTTPS| Hosted[Hosted Node API]
+  Native -->|PKCE and refresh| Issuer[Configured workforce issuer]
+  Hosted -->|Verify signed identity| Issuer
+  Hosted --> PG[(ShopSense PostgreSQL)]
+  Hosted -.->|Requires producer grant and mapping| Stock[StockSync]
+  Hosted -.->|Requires scoped offer contract| Offers[CommerceHub]
 ```
 
-| Module                   | Responsibility                                       | Interface and data                                                                       |
-| ------------------------ | ---------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `src/features/`          | Login, store selection, search/detail and creation   | Typed native navigation and API adapter. Search and product views hold transient results |
-| `src/platform/secure.ts` | Protect token and pending submission                 | SecureStore keys bind pending commands to API profile/origin, staff and location         |
-| `server/http.ts`         | Loopback admission, routing, validation and deadline | Versioned REST and safe error codes                                                      |
-| `server/identity.ts`     | Scrypt, session and location authorization           | Staff, membership and token hashes in SQLite                                             |
-| `server/catalog.ts`      | Scope, filter, record product and receipt            | Product and catalog revision in the same transaction                                     |
-| `shared/contracts.ts`    | Payload validation and integer currency              | Zod schemas consumed by client, service and tests                                        |
+| Boundary                 | Source and responsibility                                                                                                                                                                                                                          |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Native shell and screens | [App](../src/App.tsx), [routes](../src/navigation.ts), [access](../src/features/access.tsx), [discovery](../src/features/discovery.tsx) and [catalog editor](../src/features/create.tsx).                                                          |
+| Native conditions        | Expo 58, React Native 0.88, Hermes and the New Architecture. React Navigation owns the stack. SecureStore uses Android Keystore or an iOS device-only Keychain entry. Metro is development-only.                                                   |
+| HTTP and contracts       | [Routing and admission](../server/http.ts), [mobile transport](../src/transport.ts) and [payload schemas](../shared/contracts.ts). Protected responses use `Cache-Control: no-store`; bounds cover requests, connection concurrency and body size. |
+| Storage                  | [SQLite reference](../server/catalog.ts), [PostgreSQL store](../server/postgres-catalog.ts), [database transactions and staff](../server/postgres-identity.ts).                                                                                    |
+| Access and recovery      | [Profile](../src/profile.ts), [workforce sign-in](../src/platform/workforce.ts), [secure storage](../src/platform/secure.ts) and [pending journal](../src/platform/recovery.ts).                                                                   |
 
-Expo 58 uses React Native 0.88 with Hermes. Fabric renders native views and TurboModules access OS-backed APIs over the New Architecture. Metro serves JavaScript to the development build. A packaged production bundle supplies its own JavaScript. Windows uses local Android Gradle builds. iOS uses the same TypeScript entry point and requires Mac/Xcode for native testing. [Expo SDK matrix](https://docs.expo.dev/versions/v58.0.0/) · [React Native New Architecture](https://reactnative.dev/architecture/landing-page)
+## 2. Native navigation and use cases
 
-## 3. Consistency and recovery
+A single native stack opens **SignIn** for signed-out users or **Locations** after session verification. There are no tabs. Locations opens **Search** with a location UUID. Search results open **Product** with a location UUID and product UUID. **Add product** opens **Create**. **Correct product** and **Archive product** open the same route with a product UUID and, for archive, a confirmation mode. Successful save replaces the editor with Product and displays a saved notice. Confirmed rejection opens an inline resolution screen. **Close rejected save** returns to Search. There are no catalog deep links. The development client has a Metro launch link and staged/release sign-in has its own OAuth callback.
+
+| Actor and prerequisite                       | Screen or action                                            | Query, mutation and owner                                                                                              | Result and independent check                                                                                                                                                                                                                                                                                   |
+| -------------------------------------------- | ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Local enrolled staff                         | SignIn → Locations                                          | `POST /v1/sessions`; local API checks password, stores token hash                                                      | Locations shows only assigned stores. A revoked token fails `/v1/me`. [Acceptance](../tests/acceptance.test.ts)                                                                                                                                                                                                |
+| Pre-enrolled workforce staff                 | Configured provider → system browser → callback → Locations | Issuer code and PKCE exchange, then ShopSense `GET /v1/me` reads verified subject binding and grants                   | Cancellation leaves SignIn. An unprovisioned subject with a valid token fails before a ShopSense session is accepted. [OAuth checks](../tests/workforce.test.ts)                                                                                                                                               |
+| Associate or steward with a site grant       | Locations → Search → exact SKU, name or maximum price       | `POST /v1/locations/{site}/search`; API and catalog store read a single scope and revision                             | Ranked and bounded result set, empty catalog or filter miss. [Migration and filter checks](../tests/postgres.integration.ts)                                                                                                                                                                                   |
+| Same scoped reader                           | Search → Product                                            | `GET /v1/locations/{site}/products/{id}`; API checks current grant and returns product and optional inventory evidence | Shows store, exact price, unit, aisle, source/date and availability. Site denial yields no item. [Stock contract](../tests/stock-sync.test.ts)                                                                                                                                                                 |
+| Current steward                              | Search → Add product → Save product                         | `POST /v1/locations/{site}/products`; writes product, location revision and receipt                                    | Opens saved Product; a fresh reader can find the same SKU and price. Concurrent retries share one receipt. [PostgreSQL check](../tests/postgres.integration.ts)                                                                                                                                                |
+| Current steward with active item and version | Product → Correct product or Archive product → confirm      | `PATCH /v1/locations/{site}/products/{id}`; apply expected version and record receipt                                  | Search reflects correction or excludes archived item. Scoped detail retains last price and archive time. Back before submission leaves storage intact. [Catalog review](../tests/catalog-review.test.ts)                                                                                                       |
+| Originating steward and location             | Reopen editor → Check and retry save                        | Same stored command and same receipt key                                                                               | A lost reply after commit returns the original receipt. A missing or stale target or duplicate SKU opens resolution after a definitive response. A revoked grant hides the draft and leaves the sealed entry available after access is restored. [Receipt and denial checks](../tests/postgres.integration.ts) |
+| Signed-in staff                              | Locations → Sign out                                        | Remove local credential and request server-side session or refresh revocation when reachable                           | Unmounts protected stack. A pending command stays in its original authority, profile, staff and location scope. [Recovery checks](../tests/catalog-review.test.ts)                                                                                                                                             |
+
+API method, body and HTTP failures are specified in [Data and API contracts](04-DATA-AND-API-CONTRACTS.md). UI copy is in [the bundled content model](../public/shopsense.model.json). The editor also handles local validation, first invalid field focus, an archive confirmation and a rejected-save close action. A failed close preserves the pending entry. The workspace retries boot or resume if connectivity prevents session verification. If token deletion fails, it presents a sign-out recovery action.
+
+## 3. Scoped discovery
 
 ```mermaid
 sequenceDiagram
-  participant A as Steward
-  participant U as Mobile
-  participant S as API
-  participant D as SQLite
-  A->>U: Save priced product
-  U->>U: Protect pending command
-  U->>S: Create with stable operation ID
-  S->>D: Check grant and commit product, revision, receipt
-  D-->>S: Commit
-  S-->>U: Receipt or uncertain network outcome
-  U->>S: Retry same command if outcome unknown
-  S-->>U: Same committed receipt after reauthorization
+  participant N as Mobile
+  participant A as ShopSense API
+  participant D as Catalog database
+  N->>A: Search with site, query and optional price cap
+  A->>D: Check current grant and read one catalog revision
+  D-->>A: Active matches in canonical name and SKU order
+  A-->>N: Standard results, active presence and truncation
+  N->>A: Open product at the same site
+  A->>D: Reauthorize and read detail
+  D-->>A: Item, price provenance and archive state
+  A-->>N: Show price and observed or unknown stock
 ```
 
-SQLite is relational, versioned and file-backed. WAL with full synchronization and bounded lock waits works for this single loopback service. A unique store/SKU and immediate write transaction protect simultaneous creates across connections. Reads take a consistent revision and scoped snapshot. A remote or multi-instance deployment needs an approved identity and storage design. [SQLite decision](adr/0001-local-catalog.md) · [Node SQLite](https://nodejs.org/download/release/v24.15.0/docs/api/sqlite.html)
+Exact lookup treats SKU as text, preserves leading zeros and applies the existing ASCII uppercase SKU rule. Product-name search applies [`nameSearchV1`](../server/name-search.ts) to the input and indexed name key. NFC makes composed and decomposed accents compare equally. It leaves the original display name untouched and preserves accent distinctions. Results sort by canonical name, then SKU. The price ceiling compares integer cents inclusively. The endpoint returns at most 30 rows plus a truncation flag. Ask the user to refine the query at that boundary. There is no second-page API.
 
-The editor keeps the original command and operation ID sealed after a timeout, interrupted delivery, malformed reply, rate limit or loss of access. Current steward grants are checked before receipt lookup on every retry. A validated receipt closes the pending entry. A confirmed conflicting fingerprint, missing correction target, duplicate SKU or stale version opens a resolution screen. Acknowledgement removes only the matching operation in the current vault scope and returns to discovery. Reopening before acknowledgement requires checking the same save again. Each rejection leaves SQLite products, the catalog revision and receipt history intact.
+A revision and active-catalog indicator come from the same scope as the results. A zero-match filter and an empty store get separate copy. The client aborts superseded requests on focus or retry and clears old results before displaying a new outcome. A denial purges the site from the current view and rechecks session grants. After a disconnected request, no cached price or stock is presented as current.
 
-Schema 3 updates only the derived `products.name_search` values in the existing index. Migration, creation, correction and text queries use the same version 1 canonical key based on NFC and lowercase. The original name, product IDs, SKU semantics, price, product versions and receipt fingerprints retain their stored values. The search service checks whether a location has any active products within the same read snapshot as the filtered results. A successful response with zero matches can therefore show an empty catalog or a filter miss. A failed request shows a retry state. Archived products stay outside discovery and scoped historical detail follows the existing grant rules. [Unicode normalization](https://www.unicode.org/reports/tr15/)
+Product detail shows the store, source and the price's own update time. Stock has a separate unit, observation time and observation version. The standalone response shows unknown stock. The additive detail field accepts a qualified observation without changing legacy clients' unknown state. Known zero is rendered from the observation's `available` value. On-hand and reserved remain separate and the app does not calculate availability from them.
 
-## 4. Cross-cutting decisions
+## 4. Catalog writes and recovery
 
-The client fetches on focus and aborts superseded reads. It stores no offline results. Pending catalog commands remain recoverable by their originating staff/location and retry starts only by explicit action. No provider, telemetry, messaging or upstream writes exist in the runtime. Color and density follow V3’s search-first design. See [permissions](05-SECURITY-AND-PERMISSIONS.md), [screen design](SCREEN-DESIGN-SPEC.md), [performance](08-PERFORMANCE-AND-ACCESSIBILITY.md) and [acceptance](06-TEST-AND-ACCEPTANCE.md).
+```mermaid
+sequenceDiagram
+  participant N as Steward handset
+  participant V as Scoped SecureStore
+  participant A as ShopSense API
+  participant D as Catalog database
+  N->>V: Reserve the command and operation UUID
+  N->>A: Send create, correction or archive
+  A->>D: Check actor and steward grant, lock scope
+  D->>D: Find receipt or commit item, revision and receipt
+  D-->>A: Committed result
+  alt Receipt delivered
+    A-->>N: Validated receipt
+    N->>V: Clear that operation
+  else Reply lost or application interrupted
+    N->>V: Reopen as original steward at original site
+    N->>A: Explicit retry with identical command
+    A->>D: Reauthorize and check original fingerprint
+    D-->>N: Original receipt through the API or a safe denial
+  end
+```
 
-Operational approvals remain for retention, recovery targets, trusted HTTPS, platform identity, signing, distribution and the owner of each upstream source. Before changing any source authority, export the approved snapshot, map IDs, reconcile counts and scope, freeze the old writer, verify the new read models and switch once.
+The receipt identity is `(location UUID, staff UUID, operation UUID)`. The command fingerprint covers the intended change. Reusing a command UUID with different content fails. A legitimate replay returns the original response even after a later product update, provided the current writer still has the grant. A new correction uses the product's current positive integer version. A successful mutation increments the location catalog revision once. Interrupted delivery preserves the sealed draft; rejection is closed only after definitive evidence and explicit acknowledgement.
 
-## 5. V7 PostgreSQL service and Android delivery
+SQLite runs writes in an immediate transaction, uses WAL and full synchronization, and enforces one SKU per store. PostgreSQL locks the location and rechecks the current staff and steward grant before receipt lookup. Reads use a checked-out connection and repeatable-read transaction. Scoped site, business and actor values are evaluated within that transaction or mutation routine. Neither adapter merges quantities or prices across sites. See the [SQLite ADR](adr/0001-local-catalog.md) and [PostgreSQL command routine](../migrations/postgres/002-catalog-mutation.sql).
 
-The Node HTTPS service shares the versioned HTTP contract with the SQLite reference API. It uses PostgreSQL for catalog storage, eight-hour hashed sessions and store grants. Search and detail use a repeatable-read snapshot so authorization, catalog revision and results agree. The mutation routine checks the current session and steward role and locks the location before checking receipts or changing products. The runtime can read the catalog and manage sessions. Catalog writes go through the routine.
+## 5. Storage and environments
 
-The migration reads a private schema-2 or schema-3 copy and recomputes each canonical search key. It preserves stored names, IDs, versions, archive state and receipt fingerprints and commits into an empty target after count and price reconciliation. Devices sign in again. Resolve outstanding saves on the original API origin before changing the mobile origin.
+| Profile             | Service and trust                                                                                                                                                 | Local persistence                                                                                                                 |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Development         | Workstation Node, SQLite and Metro over loopback. Native development build with ADB reverse on Android.                                                           | Operator-selected `SHOPSENSE_SQLITE_FILE` or default private file; hashed scrypt credentials and sessions.                        |
+| Rehearsal           | Bundled local Android profile and certificate-verified Node HTTPS using a disposable CA. PostgreSQL on loopback, dedicated password runtime.                      | App-specific PostgreSQL catalog and isolated SecureStore namespace.                                                               |
+| Staging and release | Explicit distinct HTTPS origins and workforce OAuth with only public configuration in the native package. API owns the verified TLS database connection and role. | App-owned PostgreSQL. SecureStore saves the refresh credential, memory holds API access token and neither stores catalog results. |
 
-The Android rehearsal uses a separate package identity and a trusted local HTTPS origin. The release profile requires the owner-approved app ID, next Play version code, approved HTTPS origin and protected signing settings. See the [release build and listing](07-MOBILE-BUILD-AND-RELEASE.md), [operations plan](INFRASTRUCTURE-AND-COST.md) and [release evidence](RELEASE-EVIDENCE.md).
+USD has exponent 2. Wire prices are integer minor units. IDs for the local actor, location, product and command are UUIDs. Native producer identifiers remain in their source namespaces and map explicitly to those UUIDs. Apps never read producer-internal tables. The normal mobile flows use no microphone, model API, analytics or external catalog writes. Node request logs hold a request ID, status and duration. See [security and permissions](05-SECURITY-AND-PERMISSIONS.md), [design and accessibility](08-PERFORMANCE-AND-ACCESSIBILITY.md) and [native build and signing](07-MOBILE-BUILD-AND-RELEASE.md).
+
+The [migration exporter](../tools/export-catalog-migration.ts) recomputes canonical keys from schema-2 or schema-3 SQLite while preserving display names, IDs, access grants, minor units, versions, archive state and receipts. The private import excludes sessions. The destination must be empty and already migrated. Reconcile raw per-site totals, find both NFC and decomposed queries, and resolve sealed commands on their original API before cutover. Preserve standalone records as their own source. Export and rehearse a copy, map only approved external identities, quiesce the old writer and reconcile acknowledged receipts before routing reads. Before new writes, restore the old route if verification fails. After new writes, retain the new receipts and use a forward repair or explicit reconciled replay. [Full migration and restore runbook](INFRASTRUCTURE-AND-COST.md#migration-and-rollout)
+
+## 6. Workforce identity and producer contracts
+
+The mobile client starts a provider flow with a prospective verifier retained only for that attempt and accepts the exact environment callback. The issuer handles its provider credentials. The API uses a configured issuer and its asymmetric public keys, validates issuer, signature, authenticated audience and a maximum 15-minute token lifetime, then resolves `(issuer, subject)` to an active staff UUID. App or provider metadata grants no site or role. The private [workforce migration](../migrations/postgres/004-workforce-identity.sql) preserves grants and legacy actor IDs and uses the existing receipt routine for workforce writes through a transaction-only compatibility session. The [federated runtime grant](../migrations/postgres/grant-federated-runtime.psql) excludes password hashes and legacy session storage. ShopSense account revocation takes effect on the next API request. Sign-out clears the device and requests issuer refresh revocation when online; a previously issued access token expires within the configured short lifetime.
+
+| Owner and current contract                                                                                                                                                                                                 | Required enablement and observable check                                                                                                                                                                                                                                                                                                                                                                             |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **CommerceHub**, OpenAPI 1.0.0, `GET /api/v1/products` and `GET /api/v1/products/{slug}`. The synthetic DTO has product UUID, slug, name and `priceMinor`.                                                                 | Supply an authorized business/site product and effective offer read with stable product/offer IDs, exact SKU/barcode as text, amount, currency, minor exponent, offer revision and timestamp. An associate sees the mapped store A offer for `00042`, a store B denial leaks no product and an expired offer supplies no price.                                                                                      |
+| **StockSync**, OpenAPI 1.0.0, `GET /inventory?locationId=…` with the producer's session cookie. The DTO exposes native `locationId`, `skuId`, `sku`, `unit`, `onHand`, `reserved`, `available`, `version` and `updatedAt`. | Supply a qualified server-to-server scoped inventory grant and explicit business, site and immutable item mapping, including a durable accepted version for the projection. Confirm `updatedAt` is the inventory observation time. The [reader](../server/stock-sync.ts) tests seven each on hand, explicit zero, stale version, missing observation and denied sites. No live adapter is configured in the service. |
+| **Workforce operator and TeamFlow**. TeamFlow owns the immutable workforce member reference and ShopSense owns its grants.                                                                                                 | Provision the correct staff UUID first and verify control of the identity before binding it to the workforce reference. An unknown identity creates neither an issuer user nor a business grant. Revoking the mapped site blocks the next mutation and replay while a second authorized reader still sees the prior value.                                                                                           |
+
+For live enrollment, use one closed issuer per environment, turn off public sign-up and anonymous use and select only approved providers. In each provider console register the issuer's HTTPS `/auth/v1/callback` and in the issuer allow exactly `shopsense-mobile-staging://auth/callback` or `shopsense-mobile://auth/callback` for the corresponding app. Use `google`, `azure`, `apple` or `facebook` in `EXPO_PUBLIC_SHOPSENSE_AUTH_PROVIDERS`. Microsoft uses Azure Entra and the `email` scope. Provider credentials and admin keys stay in the issuer/operator store. Configure asymmetric signing, a 15-minute-or-shorter JWT lifetime, and use a separate ordinary login for database runtime.
+
+- **Google** uses a web OAuth client with the issuer callback and an approved consent configuration. Restrict test access to enrolled staff. [Google setup](https://supabase.com/docs/guides/auth/social-sign-in/auth-google)
+- **Microsoft** uses an Entra web app registration with the permitted tenant, callback, client ID and secret. Set the issuer's Azure tenant URL and verify the email scope in the approved tenant. [Microsoft setup](https://supabase.com/docs/guides/auth/social-sign-in/auth-azure)
+- **Apple** uses an eligible existing Sign in with Apple Services ID and the issuer's HTTPS domain and return URL. Keep the Apple signing material with the owner and rotate the browser OAuth secret before its expiry. [Apple setup](https://supabase.com/docs/guides/auth/social-sign-in/auth-apple)
+- **Facebook** uses the app ID and secret in the issuer and the exact callback under Facebook Login redirect settings. Verify approved test users and permissions before changing availability. [Facebook setup](https://supabase.com/docs/guides/auth/social-sign-in/auth-facebook)
+
+The operator creates the Auth identity through the admin path with sign-up closed. A staff member proves control of the pre-enrolled account and explicitly links their approved provider in an authenticated operator-supervised session. Verify the issuer reports the expected provider identity and the original Auth user UUID. Record that subject alongside the existing ShopSense staff UUID and TeamFlow member ID using migration-owner privileges, then assign ShopSense site roles separately. Email equality is insufficient proof to approve a binding.
+
+The issuer owner must configure a Custom Access Token Hook that emits the signed boolean `workforce_verified` only for verified enrollments. Store the exact provider and immutable linked identity identifiers in an operator-controlled registry. For OAuth and refresh, compare the issuer's current linked identities against that registry and reject an unexpected identity, including an automatic email-based link. Require verified OAuth provenance on refresh. The hook grants no ShopSense roles. Its configuration belongs to the common issuer. The ShopSense API rejects a missing or false claim even for a valid issuer JWT and an existing staff binding. [Supabase access-token hook](https://supabase.com/docs/guides/auth/auth-hooks/custom-access-token-hook) · [Identity linking](https://supabase.com/docs/guides/auth/auth-identity-linking)
+
+For each provider on an installed staging build verify success, cancellation, an expired credential, an unknown first sign-in with an issuer user count check, and revocation followed by a fresh authorized read. Also try a different provider identity with a matching email and verify that it receives no workforce access. [Closed Auth configuration](https://supabase.com/docs/guides/auth/general-configuration)
+
+## 7. Walkthrough and extension
+
+Trace an interrupted correction from [CatalogForm.submit](../src/features/create.tsx) through the [scoped journal](../src/platform/recovery.ts), the [PATCH client](../src/transport.ts), the [HTTP command](../server/http.ts) and the [receipt lookup](../migrations/postgres/002-catalog-mutation.sql). Run [the PostgreSQL integration test](../tests/postgres.integration.ts). Compare the fresh detail and the receipt, product version and catalog revision after simulated reply loss, restart and replay. Revoke the steward before a second correction and compare price and version from the separately authorized associate.
+
+As an extension exercise, add an explicit zero-price product to a disposable store and filter with a maximum price of `0.00`. Check that the free item is present, a one-cent item is absent and removing the filter restores both in canonical-name and SKU order. Run `node --test tests/catalog-review.test.ts` with the new boundary and compare the same query through the mobile screen.
+
+See the [requirements matrix](REQUIREMENTS-TRACEABILITY.md) for planned use cases and the [release evidence](RELEASE-EVIDENCE.md) for current commands, results, devices and owner-controlled gates.

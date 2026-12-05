@@ -3,10 +3,10 @@ import { dirname, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { nameSearchV1 } from "./name-search.ts"
 
-export const localFile = resolve(
-  import.meta.dirname,
-  "../.local/shopsense-mobile.sqlite",
-)
+const configuredFile = process.env.SHOPSENSE_SQLITE_FILE
+export const localFile = configuredFile
+  ? resolve(configuredFile)
+  : resolve(import.meta.dirname, "../.local/shopsense-mobile.sqlite")
 const migrations = [
   "001-catalog.sql",
   "002-product-versions.sql",

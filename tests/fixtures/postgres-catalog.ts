@@ -75,6 +75,7 @@ export async function importLegacyCatalog(pool: Pool, path: string) {
     "001-catalog.sql",
     "002-catalog-mutation.sql",
     "003-privileged-command.sql",
+    "004-workforce-identity.sql",
   ]) {
     await pool.query(
       readFileSync(
@@ -87,13 +88,23 @@ export async function importLegacyCatalog(pool: Pool, path: string) {
   return { ...fixture, archivedId, emptyLocation }
 }
 
-export async function grantRuntime(pool: Pool, name: string, password: string) {
+export async function grantRuntime(
+  pool: Pool,
+  name: string,
+  password: string,
+  federated = false,
+) {
   // Only the test runner generates these unquoted, alphanumeric throwaway values.
-  if (!/^v7_[a-f0-9]+$/.test(name) || !/^[a-f0-9]+$/.test(password))
+  if (!/^v7_[a-f0-9]+(?:_fed)?$/.test(name) || !/^[a-f0-9]+$/.test(password))
     throw new Error("Invalid temporary role settings")
   await pool.query(`CREATE ROLE ${name} LOGIN PASSWORD '${password}'`)
   const grants = readFileSync(
-    new URL("../../migrations/postgres/grant-runtime.psql", import.meta.url),
+    new URL(
+      federated
+        ? "../../migrations/postgres/grant-federated-runtime.psql"
+        : "../../migrations/postgres/grant-runtime.psql",
+      import.meta.url,
+    ),
     "utf8",
   )
   await pool.query(

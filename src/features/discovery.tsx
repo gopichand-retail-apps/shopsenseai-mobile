@@ -11,7 +11,13 @@ import {
   toMinorUnits,
 } from "../../shared/contracts"
 import { api, CatalogError } from "../api"
-import { type CopyKey, formatTime, price, t } from "../content"
+import {
+  availabilityText,
+  type CopyKey,
+  formatTime,
+  price,
+  t,
+} from "../content"
 import type { Screen } from "../navigation"
 import { useSession } from "../session"
 import {
@@ -76,7 +82,7 @@ function ProductRow({
 }
 
 function useCatalog(locationId: string, token: string) {
-  const { expire } = useSession()
+  const { deny, expire } = useSession()
   const [result, setResult] = useState<SearchResult>()
   const [blockingError, setBlockingError] = useState<CopyKey>()
   const [busy, setBusy] = useState(true)
@@ -110,12 +116,14 @@ function useCatalog(locationId: string, token: string) {
         if (active.signal.aborted) return
         if (err instanceof CatalogError && err.code === "unauthenticated")
           expire(token)
+        else if (err instanceof CatalogError && err.code === "denied")
+          deny(token, locationId)
         else setBlockingError(errorText(err))
       } finally {
         if (!active.signal.aborted) setBusy(false)
       }
     },
-    [expire, locationId, token],
+    [deny, expire, locationId, token],
   )
   useFocusEffect(
     useCallback(() => {
@@ -268,9 +276,11 @@ export function SearchScreen({ route, navigation }: Screen<"Search">) {
       )}
       {result && result.products.length > 0 && (
         <Note>
-          {t(result.truncated ? "search.more" : "search.count", {
-            count: result.products.length,
-          })}
+          {result.products.length === 1
+            ? t("search.one")
+            : t(result.truncated ? "search.more" : "search.count", {
+                count: result.products.length,
+              })}
         </Note>
       )}
     </View>
@@ -322,7 +332,7 @@ export function SearchScreen({ route, navigation }: Screen<"Search">) {
 
 export function ProductScreen({ route, navigation }: Screen<"Product">) {
   const { locationId, productId, saved } = route.params
-  const { session, expire } = useSession()
+  const { session, deny, expire } = useSession()
   const token = session?.token ?? ""
   const [item, setItem] = useState<Product>()
   const [error, setError] = useState<CopyKey>()
@@ -346,9 +356,11 @@ export function ProductScreen({ route, navigation }: Screen<"Product">) {
         if (current.signal.aborted) return
         if (err instanceof CatalogError && err.code === "unauthenticated")
           expire(token)
+        else if (err instanceof CatalogError && err.code === "denied")
+          deny(token, locationId)
         else setError(errorText(err))
       })
-  }, [allowed, expire, locationId, productId, token])
+  }, [allowed, deny, expire, locationId, productId, token])
   useFocusEffect(
     useCallback(() => {
       loadDetail()
@@ -390,7 +402,18 @@ export function ProductScreen({ route, navigation }: Screen<"Product">) {
               label="product.aisleDetail"
               value={item.aisle ?? t("product.unrecorded")}
             />
-            <Fact label="product.stock" value={t("product.stockUnknown")} />
+            <Fact label="product.stock" value={availabilityText(item.stock)} />
+            {item.stock && (
+              <Fact
+                label="product.stockEvidence"
+                value={t("product.stockObserved", {
+                  onHand: item.stock.onHand,
+                  reserved: item.stock.reserved,
+                  unit: item.stock.unit,
+                  date: formatTime(item.stock.observedAt),
+                })}
+              />
+            )}
             <Fact label="product.source" value={t("product.manual")} />
             <Fact label="product.updated" value={formatTime(item.updatedAt)} />
             {item.archivedAt && (

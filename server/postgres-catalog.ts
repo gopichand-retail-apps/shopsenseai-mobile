@@ -9,33 +9,71 @@ import {
 } from "../shared/contracts.ts"
 import { commandFingerprint, pageSize, project } from "./catalog-contract.ts"
 import { ApiFailure, CatalogRejection } from "./errors.ts"
+import type { FederatedActor, VerifyFederation } from "./federated-identity.ts"
 import { nameSearchV1 } from "./name-search.ts"
 import {
   inTransaction,
   postgresIdentity,
   sessionStaff,
+  staffIdentity,
+  workforceStaff,
 } from "./postgres-identity.ts"
 import { tokenHashFromHeader } from "./session-crypto.ts"
+import type { StockReader } from "./stock-sync.ts"
 import type { CatalogStore } from "./store.ts"
 
-export function postgresStore(pool: Pool): CatalogStore {
+export function postgresStore(
+  pool: Pool,
+  options: {
+    verify?: VerifyFederation
+    readStock?: StockReader
+  } = {},
+): CatalogStore {
+  const { verify, readStock } = options
+  const legacy = postgresIdentity(pool)
+  async function authorized<T>(
+    header: string | undefined,
+    action: (client: PoolClient, staff: string) => Promise<T>,
+  ) {
+    const actor = await verify?.(header)
+    return inTransaction(pool, "read", async (client) =>
+      action(
+        client,
+        actor
+          ? await workforceStaff(client, actor)
+          : await sessionStaff(client, header),
+      ),
+    )
+  }
   return {
-    ...postgresIdentity(pool),
+    login: async (credentials) => {
+      if (verify) throw new ApiFailure(403, "denied")
+      return legacy.login(credentials)
+    },
+    identity: (header) => authorized(header, staffIdentity),
+    logout: async (header) => {
+      if (verify) throw new ApiFailure(403, "denied")
+      return legacy.logout(header)
+    },
     async health() {
       await pool.query("SELECT 1 FROM shopsense_catalog.locations LIMIT 1")
+      if (verify)
+        await pool.query(
+          "SELECT issuer FROM shopsense_catalog.workforce_identities LIMIT 0",
+        )
     },
     search: (header, location, input) =>
-      inTransaction(pool, "read", async (client) =>
+      authorized(header, async (client, staff) =>
         search(
           client,
           location,
           input,
-          await revision(client, header, location),
+          (await locationScope(client, staff, location)).revision,
         ),
       ),
-    detail: (header, location, id) =>
-      inTransaction(pool, "read", async (client) => {
-        await revision(client, header, location)
+    async detail(header, location, id) {
+      const readProduct = async (client: PoolClient, staff: string) => {
+        const { businessId } = await locationScope(client, staff, location)
         const {
           rows: [row],
         } = await client.query(
@@ -43,31 +81,52 @@ export function postgresStore(pool: Pool): CatalogStore {
           [location, id],
         )
         if (!row) throw new ApiFailure(404, "missing")
-        return project(row)
-      }),
-    mutate: (header, location, command) =>
-      mutate(pool, header, location, command),
+        return { item: project(row), businessId }
+      }
+      const { item, businessId } = await authorized(header, readProduct)
+      if (!readStock || item.archivedAt) return item
+      const stock = await readStock({
+        businessId,
+        locationId: location,
+        productId: id,
+        sku: item.sku,
+      })
+      if (!stock) return item
+      const current = await authorized(header, readProduct)
+      if (
+        current.businessId !== businessId ||
+        current.item.version !== item.version
+      )
+        return current.item
+      return { ...current.item, stock }
+    },
+    mutate: async (header, location, command) =>
+      mutate(
+        pool,
+        (await verify?.(header)) ?? tokenHashFromHeader(header),
+        location,
+        command,
+      ),
   }
 }
 
-async function revision(
+async function locationScope(
   client: PoolClient,
-  header: string | undefined,
+  staff: string,
   location: string,
 ) {
-  const staff = await sessionStaff(client, header)
   const {
     rows: [grant],
-  } = await client.query<{ revision: string }>(
+  } = await client.query<{ revision: string; org_id: string }>(
     `
-    SELECT l.revision FROM shopsense_catalog.memberships m JOIN shopsense_catalog.locations l
+    SELECT l.revision, l.org_id FROM shopsense_catalog.memberships m JOIN shopsense_catalog.locations l
       ON l.org_id = m.org_id AND l.id = m.location_id
     WHERE m.staff_id = $1 AND m.location_id = $2
   `,
     [staff, location],
   )
   if (!grant) throw new ApiFailure(403, "denied")
-  return Number(grant.revision)
+  return { revision: Number(grant.revision), businessId: grant.org_id }
 }
 
 async function search(
@@ -111,21 +170,21 @@ async function search(
 
 async function mutate(
   pool: Pool,
-  header: string | undefined,
+  actor: string | FederatedActor,
   location: string,
   command: CatalogCommand,
 ) {
-  const tokenHash = tokenHashFromHeader(header)
+  const legacy = typeof actor === "string"
   const change = "productId" in command ? command : undefined
   const item = "item" in command ? command.item : undefined
   let row: { receipt: unknown; replayed: boolean } | undefined
   try {
     const result = await pool.query<{ receipt: unknown; replayed: boolean }>(
-      `
-      SELECT * FROM shopsense_catalog.apply_command($1, $2, $3, $4, $5, $6, $7, $8, $9)
-    `,
+      legacy
+        ? "SELECT * FROM shopsense_catalog.apply_command($1, $2, $3, $4, $5, $6, $7, $8, $9)"
+        : "SELECT * FROM shopsense_catalog.apply_workforce_command($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
       [
-        tokenHash,
+        ...(legacy ? [actor] : [actor.issuer, actor.subject, actor.expiresAt]),
         location,
         command.operationId,
         commandFingerprint(command),

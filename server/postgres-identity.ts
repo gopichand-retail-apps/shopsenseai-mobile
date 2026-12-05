@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto"
 import type { Pool, PoolClient } from "pg"
 import { identity, loginResponse } from "../shared/contracts.ts"
 import { ApiFailure } from "./errors.ts"
+import type { FederatedActor } from "./federated-identity.ts"
 import {
   hash,
   sessionTtl,
@@ -56,7 +57,23 @@ export async function sessionStaff(
   return staff.id
 }
 
-async function staffIdentity(client: PoolClient, staffId: string) {
+export async function workforceStaff(
+  client: PoolClient,
+  actor: FederatedActor,
+) {
+  const {
+    rows: [staff],
+  } = await client.query<{ id: string }>(
+    `SELECT st.id FROM shopsense_catalog.workforce_identities i
+     JOIN shopsense_catalog.staff st ON st.id = i.staff_id AND st.active = 1
+     WHERE i.issuer = $1 AND i.subject = $2 AND i.revoked_at IS NULL`,
+    [actor.issuer, actor.subject],
+  )
+  if (!staff) throw new ApiFailure(401, "unauthenticated")
+  return staff.id
+}
+
+export async function staffIdentity(client: PoolClient, staffId: string) {
   const {
     rows: [staff],
   } = await client.query(

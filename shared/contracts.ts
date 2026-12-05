@@ -39,6 +39,17 @@ export const entry = z.strictObject({
   priceMinor: money,
   aisle: text(32).nullable(),
 })
+export const stockObservation = z.object({
+  source: z.literal("stocksync"),
+  siteId: z.string().min(1),
+  skuId: z.string().min(1),
+  unit: text(24),
+  onHand: z.number().int().nonnegative(),
+  reserved: z.number().int().nonnegative(),
+  available: z.number().int().nonnegative(),
+  version: z.number().int().positive(),
+  observedAt: z.iso.datetime({ offset: true }),
+})
 export const product = entry.extend({
   id: z.uuid(),
   currency: z.literal("USD"),
@@ -46,6 +57,7 @@ export const product = entry.extend({
   sourceId: z.string().min(1),
   updatedAt: z.iso.datetime(),
   availability: z.literal("unknown"),
+  stock: stockObservation.optional(),
   version: z.number().int().positive().default(1),
   archivedAt: z.iso.datetime().nullable().default(null),
 })
@@ -120,6 +132,7 @@ export type Identity = z.infer<typeof identity>
 export type Location = z.infer<typeof location>
 export type Entry = z.infer<typeof entry>
 export type Product = z.infer<typeof product>
+export type StockObservation = z.infer<typeof stockObservation>
 export type Creation = z.infer<typeof creation>
 export type ProductChange = z.infer<typeof productChange>
 export type CatalogCommand = z.infer<typeof catalogCommand>

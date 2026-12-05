@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs"
+import { publicFederation } from "./shared/federation.ts"
 import { apiOrigin, selectProfile } from "./shared/profiles.mjs"
 
 const profile = selectProfile(
@@ -15,6 +16,19 @@ const origins = {
 }
 if (!apiOrigin(profile, origins[profile]))
   throw new Error(`Configure a valid ShopSense API origin for ${profile}`)
+if (
+  !dev &&
+  !rehearsal &&
+  !publicFederation(
+    profile,
+    process.env.EXPO_PUBLIC_SHOPSENSE_AUTH_ISSUER,
+    process.env.EXPO_PUBLIC_SHOPSENSE_AUTH_KEY,
+    process.env.EXPO_PUBLIC_SHOPSENSE_AUTH_PROVIDERS,
+  )
+)
+  throw new Error(
+    "Configure the ShopSense workforce issuer and enabled providers",
+  )
 const stage = apiOrigin("staging", origins.staging)
 if (stage && stage === apiOrigin("release", origins.release))
   throw new Error("Staging and release must use different origins")
