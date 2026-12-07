@@ -65,7 +65,7 @@
       "product.stockUnknown": "Unknown · no stock observation",
       "product.stockAvailable": "{quantity} {unit} available",
       "product.stockEvidence": "StockSync observation",
-      "product.stockObserved": "{onHand} {unit} on hand, {reserved} reserved · {date}",
+      "product.stockObserved": "{onHand} {unit} on hand, {reserved} reserved · site {site} · revision {version} · {date}",
       "product.unrecorded": "Unrecorded",
       "product.save": "Save product",
       "product.saving": "Saving product…",

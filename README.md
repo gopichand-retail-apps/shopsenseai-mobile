@@ -10,7 +10,7 @@ _An exact SKU lookup at North Test Store shows a manually recorded price and whe
 
 1. Sign in and choose an assigned store.
 2. Select **Exact SKU**, enter the item code including any leading zeros, then tap **Search catalog**. Use **Product name** if you only know the name. The optional USD price ceiling is inclusive.
-3. Open the result. Check the store, price, source and recorded date. If the price filter hides the item, clear the ceiling and search again.
+3. Open the result. Check the store, price, source and recorded date. If the price filter hides the item, clear the ceiling and search again. When a qualified StockSync observation is available, detail shows the quantity and unit alongside the inventory site, revision and observation time. **0 each available** is a confirmed observation. **Unknown · no stock observation** can mean the feed is off, the observation expired or stock could not be confirmed for this account and store. Reopen detail to check again.
 4. A steward can use **Add product** from Search and **Correct product** or **Archive product** from detail. If a save is interrupted, sign in as the same steward, return to the same store and reopen **Add product**. Use **Check and retry save** to reconcile the original entry. A successful save opens product detail.
 
 <img src="docs/evidence/shopsense-shift-search.png" width="440" alt="Android exact SKU search at North Test Store. SKU 00042 and a USD 12.34 ceiling return one Camp Mug result.">
@@ -21,7 +21,7 @@ _The exact search preserves the leading zeros and includes the product at the pr
 
 _The originating steward can check the same sealed save after a connection interruption._
 
-ShopSense uses standard catalog search. Live CommerceHub offers and StockSync inventory are pending producer integration. The next improvement is a dated, site-specific stock answer. A useful pilot would track how often associates can answer a stock question before walking to the shelf and compare displayed quantities with StockSync observations, including explicit zero and stale observations.
+ShopSense owns standard catalog search and manually recorded prices. StockSync owns inventory balances and movements. The optional StockSync reader is available for an isolated synthetic rehearsal. Live StockSync inventory and CommerceHub offers require producer qualification. [StockSync configuration and enablement](docs/03-ARCHITECTURE.md#stocksync-rehearsal)
 
 ## Run an isolated preview
 

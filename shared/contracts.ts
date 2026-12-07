@@ -39,16 +39,24 @@ export const entry = z.strictObject({
   priceMinor: money,
   aisle: text(32).nullable(),
 })
-export const stockObservation = z.object({
-  source: z.literal("stocksync"),
-  siteId: z.string().min(1),
-  skuId: z.string().min(1),
-  unit: text(24),
-  onHand: z.number().int().nonnegative(),
-  reserved: z.number().int().nonnegative(),
-  available: z.number().int().nonnegative(),
-  version: z.number().int().positive(),
-  observedAt: z.iso.datetime({ offset: true }),
+export const stockObservation = z
+  .object({
+    source: z.literal("stocksync"),
+    siteId: z.string().min(1),
+    skuId: z.string().min(1),
+    unit: text(24).refine((unit) => unit.toLowerCase() !== "unknown"),
+    onHand: z.number().int().nonnegative(),
+    reserved: z.number().int().nonnegative(),
+    available: z.number().int().nonnegative(),
+    version: z.number().int().positive(),
+    observedAt: z.iso.datetime({ offset: true }),
+  })
+  .refine(
+    ({ onHand, reserved, available }) =>
+      reserved <= onHand && available === onHand - reserved,
+  )
+const catalogStock = stockObservation.safeExtend({
+  validUntil: z.iso.datetime().optional(),
 })
 export const product = entry.extend({
   id: z.uuid(),
@@ -57,7 +65,7 @@ export const product = entry.extend({
   sourceId: z.string().min(1),
   updatedAt: z.iso.datetime(),
   availability: z.literal("unknown"),
-  stock: stockObservation.optional(),
+  stock: catalogStock.optional().catch(undefined),
   version: z.number().int().positive().default(1),
   archivedAt: z.iso.datetime().nullable().default(null),
 })
@@ -133,6 +141,7 @@ export type Location = z.infer<typeof location>
 export type Entry = z.infer<typeof entry>
 export type Product = z.infer<typeof product>
 export type StockObservation = z.infer<typeof stockObservation>
+export type CatalogStock = z.infer<typeof catalogStock>
 export type Creation = z.infer<typeof creation>
 export type ProductChange = z.infer<typeof productChange>
 export type CatalogCommand = z.infer<typeof catalogCommand>
