@@ -1,5 +1,6 @@
 import { z } from "zod"
 import bundle from "../public/shopsense.model.json" with { type: "json" }
+import type { StockObservation } from "../shared/contracts.ts"
 
 export type CopyKey = keyof typeof bundle.locales.en
 
@@ -65,3 +66,12 @@ export const formatTime = (value: string) =>
     dateStyle: "medium",
     timeStyle: "short",
   }).format(new Date(value))
+
+export function availabilityText(stock: StockObservation | undefined) {
+  return stock
+    ? t("product.stockAvailable", {
+        quantity: stock.available,
+        unit: stock.unit,
+      })
+    : t("product.stockUnknown")
+}

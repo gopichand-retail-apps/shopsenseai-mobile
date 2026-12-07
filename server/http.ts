@@ -4,6 +4,10 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http"
+import {
+  createServer as createSecureServer,
+  type ServerOptions,
+} from "node:https"
 import type { DatabaseSync } from "node:sqlite"
 import { z } from "zod"
 import {
@@ -13,8 +17,10 @@ import {
   signIn,
 } from "../shared/contracts.ts"
 import { detail, mutateCatalog, search } from "./catalog.ts"
-import { ApiFailure } from "./errors.ts"
+import { ApiFailure, CatalogRejection } from "./errors.ts"
 import { authenticate, currentIdentity, login, logout } from "./identity.ts"
+
+import type { CatalogStore } from "./store.ts"
 
 const host = "127.0.0.1"
 const catalogPath =
@@ -73,7 +79,7 @@ function limiter(limit: number) {
 }
 
 async function catalogRoute(
-  db: DatabaseSync,
+  store: CatalogStore,
   request: IncomingMessage,
   response: ServerResponse,
 ) {
@@ -81,24 +87,25 @@ async function catalogRoute(
   if (!match?.[1] || !z.uuid().safeParse(match[1]).success)
     throw new ApiFailure(404, "missing")
   const locationId = match[1]
-  const scope = () => ({
-    staffId: authenticate(db, request.headers.authorization).staffId,
-    locationId,
-  })
+  const auth = request.headers.authorization
 
   if (request.method === "POST" && match[2] === "search" && !match[3]) {
     const input = await read(request, searchRequest)
-    return json(response, 200, search(db, scope(), input))
+    return json(response, 200, await store.search(auth, locationId, input))
   }
   if (request.method === "POST" && match[2] === "products" && !match[3]) {
     const command = await read(request, creation)
-    const receipt = mutateCatalog(db, scope(), command)
+    const receipt = await store.mutate(auth, locationId, command)
     return json(response, receipt.replayed ? 200 : 201, receipt.value)
   }
   if (request.method === "PATCH" && match[2] === "products" && match[3]) {
     const command = await read(request, productChange)
     if (match[3] !== command.productId) throw new ApiFailure(400, "invalid")
-    return json(response, 200, mutateCatalog(db, scope(), command).value)
+    return json(
+      response,
+      200,
+      (await store.mutate(auth, locationId, command)).value,
+    )
   }
   if (
     request.method === "GET" &&
@@ -106,78 +113,125 @@ async function catalogRoute(
     match[3] &&
     z.uuid().safeParse(match[3]).success
   ) {
-    return json(response, 200, detail(db, scope(), match[3]))
+    return json(response, 200, await store.detail(auth, locationId, match[3]))
   }
   throw new ApiFailure(404, "missing")
 }
 
 export function createApi(
   db: DatabaseSync,
+  limits?: { requests: number; logins: number },
+) {
+  const scope = (header: string | undefined, locationId: string) => ({
+    staffId: authenticate(db, header).staffId,
+    locationId,
+  })
+  return createHttpApi(
+    {
+      health: () => {
+        db.prepare("SELECT 1 FROM locations LIMIT 1").get()
+      },
+      login: (credentials) => login(db, credentials),
+      identity: (header) =>
+        currentIdentity(db, authenticate(db, header).staffId),
+      logout: (header) => logout(db, authenticate(db, header).tokenHash),
+      search: (header, locationId, input) =>
+        search(db, scope(header, locationId), input),
+      detail: (header, locationId, id) =>
+        detail(db, scope(header, locationId), id),
+      mutate: (header, locationId, command) =>
+        mutateCatalog(db, scope(header, locationId), command),
+    },
+    limits,
+  )
+}
+
+export function createHttpApi(
+  store: CatalogStore,
   limits = { requests: 240, logins: 20 },
+  network?: { authority: string; tls: ServerOptions },
 ) {
   const admission = limiter(limits.requests)
   const loginAdmission = limiter(limits.logins)
   let active = 0
-  return createServer(
-    {
-      requestTimeout: 8_000,
-      headersTimeout: 4_000,
-      maxHeaderSize: 8_192,
-      keepAliveTimeout: 2_000,
-      connectionsCheckingInterval: 1_000,
-    },
-    async (request, response) => {
-      const requestId = randomUUID()
-      response.setHeader("X-Request-Id", requestId)
-      active += 1
-      try {
-        const port = request.socket.localPort
-        if (
-          request.headers.host !== `${host}:${port}` ||
-          request.headers.origin ||
-          request.headers["sec-fetch-site"]
-        )
-          throw new ApiFailure(403, "denied")
-        if (request.method === "GET" && request.url === "/health") {
-          db.prepare("SELECT 1 FROM locations LIMIT 1").get()
-          return json(response, 200, { status: "ready" })
-        }
+  const options = {
+    requestTimeout: 8_000,
+    headersTimeout: 4_000,
+    maxHeaderSize: 8_192,
+    keepAliveTimeout: 2_000,
+    connectionsCheckingInterval: 1_000,
+  }
+  const handle = async (request: IncomingMessage, response: ServerResponse) => {
+    const requestId = randomUUID()
+    const start = performance.now()
+    response.setHeader("X-Request-Id", requestId)
+    active += 1
+    try {
+      const port = request.socket.localPort
+      if (
+        request.headers.host !== (network?.authority ?? `${host}:${port}`) ||
+        request.headers.origin ||
+        request.headers["sec-fetch-site"]
+      )
+        throw new ApiFailure(403, "denied")
+      if (request.method === "GET" && request.url === "/health") {
         if (active > 12) throw new ApiFailure(429, "rate")
-        admission()
-        const route = `${request.method} ${request.url}`
-        if (route === "POST /v1/sessions") {
-          loginAdmission()
-          return json(
-            response,
-            201,
-            await login(db, await read(request, signIn)),
-          )
-        }
-        const auth = authenticate(db, request.headers.authorization)
-        if (route === "GET /v1/me")
-          return json(response, 200, currentIdentity(db, auth.staffId))
-        if (route === "DELETE /v1/sessions/current") {
-          logout(db, auth.tokenHash)
-          return json(response, 200, { revoked: true })
-        }
-        return await catalogRoute(db, request, response)
-      } catch (err) {
-        if (response.destroyed) return
-        const failure =
-          err instanceof ApiFailure ? err : new ApiFailure(503, "failed")
-        if (!(err instanceof ApiFailure))
-          console.error(
-            JSON.stringify({
-              requestId,
-              outcome: "storage_or_runtime_failure",
-            }),
-          )
-        if (!request.complete) response.setHeader("Connection", "close")
-        if (failure.status === 429) response.setHeader("Retry-After", "60")
-        return json(response, failure.status, { requestId, code: failure.code })
-      } finally {
-        active -= 1
+        await store.health()
+        return json(response, 200, { status: "ready" })
       }
-    },
-  )
+      if (active > 12) throw new ApiFailure(429, "rate")
+      admission()
+      const route = `${request.method} ${request.url}`
+      if (route === "POST /v1/sessions") {
+        loginAdmission()
+        return json(
+          response,
+          201,
+          await store.login(await read(request, signIn)),
+        )
+      }
+      const auth = request.headers.authorization
+      if (route === "GET /v1/me")
+        return json(response, 200, await store.identity(auth))
+      if (route === "DELETE /v1/sessions/current") {
+        await store.logout(auth)
+        return json(response, 200, { revoked: true })
+      }
+      return await catalogRoute(store, request, response)
+    } catch (err) {
+      if (response.destroyed) return
+      const failure =
+        err instanceof ApiFailure ? err : new ApiFailure(503, "failed")
+      if (!(err instanceof ApiFailure))
+        console.error(
+          JSON.stringify({
+            requestId,
+            outcome: "storage_or_runtime_failure",
+          }),
+        )
+      if (!request.complete) response.setHeader("Connection", "close")
+      if (failure.status === 429) response.setHeader("Retry-After", "60")
+      return json(response, failure.status, {
+        requestId,
+        code: failure.code,
+        ...(failure instanceof CatalogRejection ? { saveRejected: true } : {}),
+      })
+    } finally {
+      active -= 1
+      if (network)
+        console.log(
+          JSON.stringify({
+            requestId,
+            status:
+              response.destroyed && !response.writableEnded
+                ? 499
+                : response.statusCode,
+            durationMs: Math.round(performance.now() - start),
+          }),
+        )
+    }
+  }
+  return network
+    ? createSecureServer({ ...options, ...network.tls }, handle)
+    : createServer(options, handle)
 }

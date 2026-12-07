@@ -1,38 +1,20 @@
-import { createHash, randomUUID } from "node:crypto"
-import type { DatabaseSync, SQLOutputValue } from "node:sqlite"
+import { randomUUID } from "node:crypto"
+import type { DatabaseSync } from "node:sqlite"
 import {
   type CatalogCommand,
   type Creation,
   created,
   type ProductChange,
-  product,
   type SearchInput,
   searchResponse,
 } from "../shared/contracts.ts"
+import { commandFingerprint, pageSize, project } from "./catalog-contract.ts"
 import { transaction } from "./database.ts"
-import { ApiFailure } from "./errors.ts"
+import { ApiFailure, CatalogRejection } from "./errors.ts"
 import { authorize } from "./identity.ts"
+import { nameSearchV1 } from "./name-search.ts"
 
-const pageSize = 30
 type Scope = { staffId: string; locationId: string }
-
-function project(row: Record<string, SQLOutputValue>) {
-  return product.parse({
-    id: row.id,
-    sku: row.sku,
-    name: row.name,
-    unit: row.unit,
-    aisle: row.aisle,
-    priceMinor: row.price_minor,
-    updatedAt: row.updated_at,
-    currency: "USD",
-    source: "manual",
-    sourceId: row.id,
-    availability: "unknown",
-    version: row.version,
-    archivedAt: row.archived_at,
-  })
-}
 
 export function search(db: DatabaseSync, scope: Scope, input: SearchInput) {
   return transaction(
@@ -57,12 +39,19 @@ export function search(db: DatabaseSync, scope: Scope, input: SearchInput) {
                 input.query,
                 scope.locationId,
                 maxPrice,
-                input.query.toLowerCase(),
+                nameSearchV1(input.query),
                 pageSize + 1,
               )
       return searchResponse.parse({
         mode: "standard",
         catalogVersion,
+        hasActiveProducts:
+          rows.length > 0 ||
+          db
+            .prepare(`
+              SELECT 1 FROM products WHERE location_id = ? AND archived_at IS NULL LIMIT 1
+            `)
+            .get(scope.locationId) !== undefined,
         truncated: rows.length > pageSize,
         products: rows
           .slice(0, pageSize)
@@ -96,9 +85,7 @@ export function mutateCatalog(
   return transaction(db, () => {
     const revision = authorize(db, scope.staffId, scope.locationId, true)
     const key = [scope.locationId, scope.staffId, command.operationId] as const
-    const fingerprint = createHash("sha256")
-      .update(JSON.stringify("productId" in command ? command : command.item))
-      .digest("hex")
+    const fingerprint = commandFingerprint(command)
     const receipt = db
       .prepare(`
       SELECT fingerprint, result FROM receipts WHERE location_id = ? AND staff_id = ? AND operation_id = ?
@@ -106,7 +93,7 @@ export function mutateCatalog(
       .get(...key)
     if (receipt) {
       if (receipt.fingerprint !== fingerprint)
-        throw new ApiFailure(409, "changed")
+        throw new CatalogRejection("changed")
       return {
         value: created.parse(JSON.parse(String(receipt.result))),
         replayed: true,
@@ -144,14 +131,14 @@ function insertProduct(db: DatabaseSync, scope: Scope, { item }: Creation) {
       scope.locationId,
       sku,
       name,
-      name.toLowerCase(),
+      nameSearchV1(name),
       unit,
       priceMinor,
       aisle,
       scope.staffId,
       new Date().toISOString(),
     )
-  if (!row) throw new ApiFailure(409, "duplicate")
+  if (!row) throw new CatalogRejection("duplicate")
   return row
 }
 
@@ -162,12 +149,12 @@ function changeProduct(db: DatabaseSync, scope: Scope, command: ProductChange) {
       "SELECT sku, version, archived_at FROM products WHERE location_id = ? AND id = ?",
     )
     .get(...target)
-  if (!original) throw new ApiFailure(404, "missing")
+  if (!original) throw new CatalogRejection("missing")
   if (
     original.version !== command.expectedVersion ||
     original.archived_at !== null
   )
-    throw new ApiFailure(409, "stale")
+    throw new CatalogRejection("stale")
 
   const timestamp = new Date().toISOString()
   if ("archive" in command) {
@@ -188,7 +175,7 @@ function changeProduct(db: DatabaseSync, scope: Scope, command: ProductChange) {
       .prepare("SELECT 1 FROM products WHERE location_id = ? AND sku = ?")
       .get(scope.locationId, sku)
   )
-    throw new ApiFailure(409, "duplicate")
+    throw new CatalogRejection("duplicate")
   const row = db
     .prepare(`
     UPDATE products SET sku = ?, name = ?, name_search = ?, unit = ?,
@@ -198,7 +185,7 @@ function changeProduct(db: DatabaseSync, scope: Scope, command: ProductChange) {
     .get(
       sku,
       name,
-      name.toLowerCase(),
+      nameSearchV1(name),
       unit,
       priceMinor,
       aisle,

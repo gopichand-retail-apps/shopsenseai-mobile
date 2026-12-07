@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs"
+import { publicFederation } from "./shared/federation.ts"
 import { apiOrigin, selectProfile } from "./shared/profiles.mjs"
 
 const profile = selectProfile(
@@ -6,20 +7,55 @@ const profile = selectProfile(
 )
 if (!profile) throw new Error("Select a valid ShopSense build profile")
 const dev = profile === "development"
+const rehearsal = profile === "rehearsal"
 const origins = {
   development: process.env.EXPO_PUBLIC_SHOPSENSE_DEVELOPMENT_ORIGIN,
   staging: process.env.EXPO_PUBLIC_SHOPSENSE_STAGING_ORIGIN,
   release: process.env.EXPO_PUBLIC_SHOPSENSE_RELEASE_ORIGIN,
+  rehearsal: process.env.EXPO_PUBLIC_SHOPSENSE_REHEARSAL_ORIGIN,
 }
 if (!apiOrigin(profile, origins[profile]))
   throw new Error(`Configure a valid ShopSense API origin for ${profile}`)
+if (
+  !dev &&
+  !rehearsal &&
+  !publicFederation(
+    profile,
+    process.env.EXPO_PUBLIC_SHOPSENSE_AUTH_ISSUER,
+    process.env.EXPO_PUBLIC_SHOPSENSE_AUTH_KEY,
+    process.env.EXPO_PUBLIC_SHOPSENSE_AUTH_PROVIDERS,
+  )
+)
+  throw new Error(
+    "Configure the ShopSense workforce issuer and enabled providers",
+  )
 const stage = apiOrigin("staging", origins.staging)
 if (stage && stage === apiOrigin("release", origins.release))
   throw new Error("Staging and release must use different origins")
-const suffix = dev ? "dev" : profile === "staging" ? "staging" : ""
-const packageId = suffix
-  ? `com.shopsensemobile.app.${suffix}`
-  : "com.shopsensemobile.app"
+const suffix = dev
+  ? "dev"
+  : rehearsal
+    ? "rehearsal"
+    : profile === "staging"
+      ? "staging"
+      : ""
+const packageId =
+  profile === "release"
+    ? process.env.SHOPSENSE_RELEASE_PACKAGE
+    : `com.shopsensemobile.app.${suffix}`
+if (
+  !packageId ||
+  !/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){2,}$/.test(packageId) ||
+  (profile === "release" && /\.(dev|staging|rehearsal)$/.test(packageId))
+)
+  throw new Error("Configure an owner-approved ShopSense release package")
+const rawCode = dev ? "1" : process.env.SHOPSENSE_ANDROID_VERSION_CODE
+const versionCode = Number(rawCode)
+if (!rawCode || !/^[1-9]\d*$/.test(rawCode) || versionCode > 2_100_000_000)
+  throw new Error("Configure the next ShopSense Android version code")
+const rehearsalCa = process.env.SHOPSENSE_REHEARSAL_CA_FILE
+if (rehearsal && !rehearsalCa)
+  throw new Error("Configure the disposable rehearsal CA")
 const scheme = suffix ? `shopsense-mobile-${suffix}` : "shopsense-mobile"
 const content = JSON.parse(
   readFileSync(
@@ -27,7 +63,8 @@ const content = JSON.parse(
     "utf8",
   ),
 )
-const name = content.locales[content.defaultLocale]["app.name"]
+const label = content.locales[content.defaultLocale]["app.name"]
+const name = rehearsal ? `${label} Rehearsal` : label
 
 export default {
   name,
@@ -39,7 +76,7 @@ export default {
   icon: "./assets/icon.png",
   android: {
     package: packageId,
-    versionCode: 1,
+    versionCode,
     allowBackup: false,
     adaptiveIcon: {
       foregroundImage: "./assets/mark.png",
@@ -54,7 +91,7 @@ export default {
   },
   ios: {
     bundleIdentifier: packageId,
-    buildNumber: "1",
+    buildNumber: String(versionCode),
     supportsTablet: true,
     ...(dev
       ? {
@@ -78,6 +115,9 @@ export default {
         backgroundColor: "#176047",
       },
     ],
-    ["./tools/android-privacy.mjs", { development: dev }],
+    [
+      "./tools/android-privacy.mjs",
+      { development: dev, rehearsalCa: rehearsal ? rehearsalCa : null },
+    ],
   ],
 }

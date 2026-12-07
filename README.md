@@ -1,39 +1,60 @@
 # ShopSense AI Mobile
 
-ShopSense AI helps a store associate locate products and verify catalog facts. The first slice runs against an empty, dedicated local catalog. A steward can add priced products and an associate can look them up by exact SKU or name, with an optional price ceiling.
+When a shopper asks what an item costs at this store, open ShopSense, pick your store and look up the exact SKU. The product detail shows the recorded price, currency, source and time so you can tell the shopper where that answer came from. If availability reads **Unknown · no stock observation**, check stock before promising the item. A catalog match alone establishes that the store has a catalog entry.
 
-**Status · Synthetic local preview.** Android and iOS share React Native source. See the [release record](docs/RELEASE-EVIDENCE.md) for tested builds and the [acceptance record](docs/06-TEST-AND-ACCEPTANCE.md) for observed behavior.
+<img src="docs/evidence/shopsense-shift-product.png" width="440" alt="Android product details for Camp Mug, SKU 00042, at North Test Store. The manual price is USD 12.34 and availability is unknown.">
 
-[Android product detail captured after exact lookup](docs/evidence/shopsense-exact-product.png)
+_An exact SKU lookup at North Test Store shows a manually recorded price and when it was entered. Availability requires a separate stock observation._
 
-## Run locally
+## Find an item on shift
 
-Use Node 24.15.0, npm 11.12.1 and the tooling in the [native build guide](docs/07-MOBILE-BUILD-AND-RELEASE.md). The API binds to `127.0.0.1:5771`. Metro is on `127.0.0.1:5772`. Probe these ports before starting either process.
+1. Sign in and choose an assigned store.
+2. Select **Exact SKU**, enter the item code including any leading zeros, then tap **Search catalog**. Use **Product name** if you only know the name. The optional USD price ceiling is inclusive.
+3. Open the result. Check the store, price, source and recorded date. If the price filter hides the item, clear the ceiling and search again.
+4. A steward can use **Add product** from Search and **Correct product** or **Archive product** from detail. If a save is interrupted, sign in as the same steward, return to the same store and reopen **Add product**. Use **Check and retry save** to reconcile the original entry. A successful save opens product detail.
+
+<img src="docs/evidence/shopsense-shift-search.png" width="440" alt="Android exact SKU search at North Test Store. SKU 00042 and a USD 12.34 ceiling return one Camp Mug result.">
+
+_The exact search preserves the leading zeros and includes the product at the price ceiling._
+
+<img src="docs/evidence/shopsense-pending-save.png" width="440" alt="Android Add product screen with the original synthetic SKU and price, a save outcome warning and the Check and retry save button.">
+
+_The originating steward can check the same sealed save after a connection interruption._
+
+ShopSense uses standard catalog search. Live CommerceHub offers and StockSync inventory are pending producer integration. The next improvement is a dated, site-specific stock answer. A useful pilot would track how often associates can answer a stock question before walking to the shelf and compare displayed quantities with StockSync observations, including explicit zero and stale observations.
+
+## Run an isolated preview
+
+The native client uses one ShopSense catalog API. In development, the Node service runs on the workstation at `127.0.0.1:5771` and owns a private SQLite file. Metro serves the development bundle on `127.0.0.1:5772`. The workstation operator starts both. This sequence starts with a fresh synthetic catalog. Use the [Android setup and install commands](docs/07-MOBILE-BUILD-AND-RELEASE.md) for JDK/SDK prerequisites, the assigned emulator and ADB reverse.
+
+From the repository root, check that ports 5771 and 5772 are available and use Node 24.15.0 and npm 11.12.1. Set the same `SHOPSENSE_SQLITE_FILE` for both enrollment and the API.
 
 ```powershell
 npm.cmd ci
+$env:SHOPSENSE_SQLITE_FILE = Join-Path $PWD ".local/shift-preview-$([guid]::NewGuid()).sqlite"
 npm.cmd run enroll -- bootstrap preview-steward "Synthetic merchant" "North Store"
-npm.cmd run enroll -- add preview-associate '<location UUID>' associate
 npm.cmd run api
 ```
 
-Enrollment generates private passwords. Copy them into local secure storage and use them to sign in. The [onboarding guide](docs/REAL-DATA-ONBOARDING.md) explains the catalog workflow and how to keep each test separate. The Android development app reaches the API through ADB reverse on the named emulator.
+Enrollment prints a generated password. Keep it private. In another terminal, check `Invoke-RestMethod http://127.0.0.1:5771/health` for `status: ready`. Start Metro with `npm.cmd run start` after following the native build steps. Sign in as `preview-steward`, open **North Store** and add **Camp Mug**, SKU `00042`, price `8.45`, unit **each**. Return to Search and look up `00042`. Detail should show **USD 8.45**, **Manual catalog entry** and **Unknown · no stock observation**.
+
+## HTTPS catalog and staff access
+
+The ShopSense service operator runs `npm.cmd run api:hosted` with a dedicated PostgreSQL database and Node HTTPS listener. Apply the app migrations, grant the matching runtime role, supply `SHOPSENSE_DATABASE_URL`, `SHOPSENSE_API_PROFILE`, `SHOPSENSE_PUBLIC_ORIGIN` and the TLS files, then verify `GET /health` on its configured origin. PostgreSQL stores catalog records, store grants, revisions and command receipts. The local rehearsal uses a disposable local CA; staging and release use separately approved HTTPS origins. A packaged build carries its JavaScript and public configuration. [Service configuration and recovery](docs/INFRASTRUCTURE-AND-COST.md)
+
+Staging and release require a closed workforce issuer, separately configured through `SHOPSENSE_AUTH_ISSUER` on the API and `EXPO_PUBLIC_SHOPSENSE_AUTH_ISSUER`, `EXPO_PUBLIC_SHOPSENSE_AUTH_KEY` and `EXPO_PUBLIC_SHOPSENSE_AUTH_PROVIDERS` in the mobile build. An administrator pre-enrolls staff and grants each site. Only configured sign-in providers appear. Each service checks its own grants. [Workforce setup and producer requirements](docs/03-ARCHITECTURE.md#6-workforce-identity-and-producer-contracts)
+
+If the service cannot be reached, the handset clears live search and detail on the next request and offers retry. Catalog facts require a connection. SecureStore keeps a pending command for recovery by the originating steward at the originating location.
+
+## Platforms and checks
+
+React Native and Expo share the Android and iOS app, version 0.1.0. The [native build guide](docs/07-MOBILE-BUILD-AND-RELEASE.md) covers the Android preview and the separate iOS build requirements. The [release record](docs/RELEASE-EVIDENCE.md) lists verified artifacts and distribution status.
 
 ```powershell
 npm.cmd run typecheck
 npm.cmd run lint
 npm.cmd run coverage
 npm.cmd run bundle:android
-npm.cmd run bundle:ios
 ```
 
-## Repository
-
-- `src/` contains native screens, API and device adapters. `public/shopsense.model.json` contains bundled interface copy.
-- `server/`, `shared/` and `migrations/` contain the HTTP service, typed contracts and catalog database schema.
-- `tests/` exercises loopback HTTP with separate file-backed SQLite databases.
-- `docs/handoff/` preserves the two source inputs byte for byte.
-
-[Documentation index](docs/00-START-HERE.md) · [Architecture](docs/03-ARCHITECTURE.md) · [Progress](docs/10-PROGRESS-AND-HANDOFF.md)
-
-The app labels all searches as standard. Stock is unknown because this slice has no stock observations. Provider assistance, upstream catalog synchronization and operational distribution each have separate gates in the [requirements matrix](docs/REQUIREMENTS-TRACEABILITY.md).
+[Architecture](docs/03-ARCHITECTURE.md) · [Documentation index](docs/00-START-HERE.md) · [Test and acceptance guide](docs/06-TEST-AND-ACCEPTANCE.md)

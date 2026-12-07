@@ -39,6 +39,17 @@ export const entry = z.strictObject({
   priceMinor: money,
   aisle: text(32).nullable(),
 })
+export const stockObservation = z.object({
+  source: z.literal("stocksync"),
+  siteId: z.string().min(1),
+  skuId: z.string().min(1),
+  unit: text(24),
+  onHand: z.number().int().nonnegative(),
+  reserved: z.number().int().nonnegative(),
+  available: z.number().int().nonnegative(),
+  version: z.number().int().positive(),
+  observedAt: z.iso.datetime({ offset: true }),
+})
 export const product = entry.extend({
   id: z.uuid(),
   currency: z.literal("USD"),
@@ -46,6 +57,7 @@ export const product = entry.extend({
   sourceId: z.string().min(1),
   updatedAt: z.iso.datetime(),
   availability: z.literal("unknown"),
+  stock: stockObservation.optional(),
   version: z.number().int().positive().default(1),
   archivedAt: z.iso.datetime().nullable().default(null),
 })
@@ -65,6 +77,7 @@ export const created = z.object({
   catalogVersion: z.number().int().positive(),
 })
 const filters = { maxPriceMinor: money.optional() }
+export const nameQueryInputLimit = 320
 export const searchRequest = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("exact"), query: sku, ...filters }),
   z.strictObject({
@@ -72,14 +85,21 @@ export const searchRequest = z.discriminatedUnion("kind", [
     query: z
       .string()
       .trim()
-      .max(80)
-      .regex(/^[^\p{Cc}]*$/u),
+      .max(nameQueryInputLimit)
+      .regex(/^[^\p{Cc}]*$/u)
+      .refine(
+        (query) => query.length <= 80 || query.normalize("NFC").length <= 80,
+      )
+      .transform((query) =>
+        query.length > 80 ? query.normalize("NFC") : query,
+      ),
     ...filters,
   }),
 ])
 export const searchResponse = z.object({
   mode: z.literal("standard"),
   catalogVersion: z.number().int().nonnegative(),
+  hasActiveProducts: z.boolean().optional(),
   products: z
     .array(product.extend({ match: z.enum(["sku", "name"]).nullable() }))
     .max(30),
@@ -96,18 +116,30 @@ export const errorCode = z.enum([
   "rate",
   "failed",
 ])
-export const apiError = z.object({ code: errorCode, requestId: z.uuid() })
+export const saveRejection = errorCode.extract([
+  "changed",
+  "missing",
+  "duplicate",
+  "stale",
+])
+export const apiError = z.object({
+  code: errorCode,
+  requestId: z.uuid(),
+  saveRejected: z.literal(true).optional(),
+})
 
 export type Identity = z.infer<typeof identity>
 export type Location = z.infer<typeof location>
 export type Entry = z.infer<typeof entry>
 export type Product = z.infer<typeof product>
+export type StockObservation = z.infer<typeof stockObservation>
 export type Creation = z.infer<typeof creation>
 export type ProductChange = z.infer<typeof productChange>
 export type CatalogCommand = z.infer<typeof catalogCommand>
 export type SearchInput = z.input<typeof searchRequest>
 export type SearchResult = z.infer<typeof searchResponse>
 export type ErrorCode = z.infer<typeof errorCode>
+export type SaveRejection = z.infer<typeof saveRejection>
 
 export function toMinorUnits(raw: string): number | undefined {
   const value = raw.trim()

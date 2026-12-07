@@ -7,6 +7,7 @@ import { test } from "node:test"
 import { openDatabase, transaction } from "../server/database.ts"
 import { createApi } from "../server/http.ts"
 import { login, provision } from "../server/identity.ts"
+import { nameSearchV1 } from "../server/name-search.ts"
 import { searchResponse } from "../shared/contracts.ts"
 
 const scratch = resolve(import.meta.dirname, "../.local/tests")
@@ -33,13 +34,14 @@ test("1000-product standard search bounds results and records localhost latency"
     const now = new Date().toISOString()
     transaction(db, () => {
       for (let i = 0; i < 1_000; i += 1) {
-        const name = `Synthetic container ${i}`
+        const name =
+          i % 2 === 0 ? `Caf\u00e9 container ${i}` : `Cafe\u0301 container ${i}`
         insert.run(
           randomUUID(),
           locationId,
           `VOLUME-${i}`,
           name,
-          name.toLowerCase(),
+          nameSearchV1(name),
           100 + i,
           staffId,
           now,
@@ -67,7 +69,7 @@ test("1000-product standard search bounds results and records localhost latency"
           },
           body: JSON.stringify({
             kind: "text",
-            query: "container",
+            query: i % 2 === 0 ? "Caf\u00e9 container" : "Cafe\u0301 container",
             maxPriceMinor: 1000,
           }),
           signal: AbortSignal.timeout(6_000),
@@ -78,6 +80,7 @@ test("1000-product standard search bounds results and records localhost latency"
       times.push(performance.now() - start)
       assert.equal(result.products.length, 30)
       assert.equal(result.truncated, true)
+      assert.equal(result.hasActiveProducts, true)
       assert.equal(result.catalogVersion, 1000)
       assert.ok(result.products.every((value) => value.priceMinor <= 1000))
     }
