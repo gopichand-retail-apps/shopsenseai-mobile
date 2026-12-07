@@ -81,24 +81,31 @@ export function postgresStore(
           [location, id],
         )
         if (!row) throw new ApiFailure(404, "missing")
-        return { item: project(row), businessId }
+        return { item: project(row), businessId, staff }
       }
-      const { item, businessId } = await authorized(header, readProduct)
+      const first = await authorized(header, readProduct)
+      const { item, businessId, staff } = first
       if (!readStock || item.archivedAt) return item
-      const stock = await readStock({
-        businessId,
-        locationId: location,
-        productId: id,
-        sku: item.sku,
-      })
-      if (!stock) return item
-      const current = await authorized(header, readProduct)
-      if (
-        current.businessId !== businessId ||
-        current.item.version !== item.version
+      let current = first
+      const stock = await readStock(
+        {
+          actorId: staff,
+          businessId,
+          locationId: location,
+          productId: id,
+          sku: item.sku,
+          unit: item.unit,
+        },
+        async () => {
+          current = await authorized(header, readProduct)
+          return (
+            current.staff === staff &&
+            current.businessId === businessId &&
+            current.item.version === item.version
+          )
+        },
       )
-        return current.item
-      return { ...current.item, stock }
+      return stock ? { ...current.item, stock } : current.item
     },
     mutate: async (header, location, command) =>
       mutate(

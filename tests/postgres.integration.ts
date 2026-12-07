@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
 import { randomBytes, randomUUID } from "node:crypto"
 import { once } from "node:events"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -11,12 +12,13 @@ import pg from "pg"
 import { verifyFederation } from "../server/federated-identity.ts"
 import { createHttpApi } from "../server/http.ts"
 import { postgresStore } from "../server/postgres-catalog.ts"
-import { stockSyncReader } from "../server/stock-sync.ts"
+import { configuredStockSync } from "../server/stock-sync-config.ts"
 import {
   type Creation,
   type ProductChange,
   productChange,
 } from "../shared/contracts.ts"
+import { availabilityText, currentStock } from "../src/content.ts"
 import { catalogClient } from "../src/transport.ts"
 import { stewardCredentials } from "./fixtures/legacy-catalog.ts"
 import {
@@ -58,6 +60,7 @@ test("V2 source through PostgreSQL HTTP, scoped search and durable command repla
   let runtime: pg.Pool | undefined
   let federatedRuntime: pg.Pool | undefined
   let api: Awaited<ReturnType<typeof service>> | undefined
+  let producer: ReturnType<typeof createServer> | undefined
   try {
     await cluster.query(`CREATE DATABASE ${databaseName}`)
     const dbUrl = new URL(clusterUrl.href)
@@ -325,42 +328,93 @@ test("V2 source through PostgreSQL HTTP, scoped search and durable command repla
       { code: "42501" },
     )
     const verified = verifyFederation(issuer, async () => keys.publicKey)
-    let upstreamCalls = 0
-    const readStock = stockSyncReader({
-      mapping: async (row) =>
-        row.productId === first.product.id &&
-        row.locationId === locationId &&
-        row.businessId === scope.org_id &&
-        row.sku === "00042"
-          ? {
-              ...row,
-              sourceLocationId: "source-store-a",
-              sourceSkuId: "source-00042",
-            }
-          : undefined,
-      readInventory: async () => {
-        upstreamCalls++
-        return {
-          status: "ok",
-          rows: [
-            {
-              sku: "00042",
-              skuId: "source-00042",
-              locationId: "source-store-a",
-              unit: "each",
-              onHand: 0,
-              reserved: 0,
-              available: 0,
-              version: 5,
-              updatedAt: "2026-12-04T17:59:00Z",
-            },
-          ],
-        }
-      },
-      lastAccepted: async () => undefined,
-      maxAgeMs: 120_000,
-      now: () => Date.parse("2026-12-04T18:00:00Z"),
+    const mapping = {
+      businessId: scope.org_id,
+      locationId,
+      productId: first.product.id,
+      sku: "00042",
+      unit: "each",
+      sourceLocationId: "source-store-a",
+      sourceSkuId: "source-00042",
+    }
+    const revision4 = {
+      skuId: mapping.sourceSkuId,
+      sku: "00042",
+      barcode: "00042",
+      name: "Camp Mug",
+      category: "Test",
+      unit: "each",
+      threshold: 2,
+      accent: "blue",
+      locationId: mapping.sourceLocationId,
+      locationCode: "A",
+      locationName: "Store A",
+      onHand: 7,
+      reserved: 2,
+      available: 5,
+      version: 4,
+      updatedAt: "2026-12-04T17:59:00Z",
+    }
+    const revision5 = {
+      ...revision4,
+      onHand: 0,
+      reserved: 0,
+      available: 0,
+      version: 5,
+      updatedAt: "2026-12-04T18:00:00Z",
+    }
+    let inventory = [revision4]
+    let status = 200
+    let delay: { seen: () => void; wait: Promise<void> } | undefined
+    const reads: { target?: string; cookie?: string }[] = []
+    producer = createServer(async (request, response) => {
+      reads.push({ target: request.url, cookie: request.headers.cookie })
+      const body = JSON.stringify(inventory)
+      if (delay) {
+        const pending = delay
+        delay = undefined
+        pending.seen()
+        await pending.wait
+      }
+      response
+        .writeHead(status, { "Content-Type": "application/json" })
+        .end(body)
     })
+    producer.listen(0, "127.0.0.1")
+    await once(producer, "listening")
+    const producerPort = (producer.address() as AddressInfo).port
+    const config = join(dir, "stocksync.json")
+    writeFileSync(
+      config,
+      JSON.stringify({
+        mappings: [mapping],
+        grants: [
+          {
+            actorId: associate.id,
+            businessId: scope.org_id,
+            locationId,
+            sourceLocationId: mapping.sourceLocationId,
+            sessionCookie: "synthetic-associate-cookie",
+          },
+        ],
+      }),
+      { mode: 0o600 },
+    )
+    const stockEnv = {
+      SHOPSENSE_STOCKSYNC_MODE: "rehearsal",
+      SHOPSENSE_STOCKSYNC_ORIGIN: `http://127.0.0.1:${producerPort}`,
+      SHOPSENSE_STOCKSYNC_FIXTURE_FILE: config,
+      SHOPSENSE_STOCKSYNC_MAX_AGE_MS: "60000",
+    }
+    let stockClock = Date.parse("2026-12-04T18:00:00Z")
+    assert.equal(configuredStockSync("release", {}), undefined)
+    assert.throws(() => configuredStockSync("release", stockEnv))
+    const readStock = configuredStockSync(
+      "rehearsal",
+      stockEnv,
+      () => stockClock,
+    )
+    assert.ok(readStock)
     await api.close()
     api = undefined
     api = await service(federatedRuntime, { verify: verified, readStock })
@@ -383,18 +437,87 @@ test("V2 source through PostgreSQL HTTP, scoped search and durable command repla
         .stock,
       undefined,
     )
-    const zero = (
-      await connected.detail(locationId, first.product.id, associateToken)
-    ).stock
+    const results = await connected.search(locationId, associateToken, {
+      kind: "exact",
+      query: "00042",
+    })
+    assert.deepEqual(
+      results.products.map(({ sku, id }) => ({ sku, id })),
+      [{ sku: "00042", id: first.product.id }],
+    )
+    assert.equal(results.products[0]?.stock, undefined)
+    const open = (token = associateToken) =>
+      connected.detail(locationId, first.product.id, token)
+    const firstDetail = await open()
+    assert.equal(firstDetail.source, "manual")
+    assert.deepEqual(firstDetail.stock, {
+      source: "stocksync",
+      siteId: "source-store-a",
+      skuId: "source-00042",
+      unit: "each",
+      onHand: 7,
+      reserved: 2,
+      available: 5,
+      version: 4,
+      observedAt: revision4.updatedAt,
+      validUntil: "2026-12-04T18:00:00.000Z",
+    })
+    assert.deepEqual(reads, [
+      {
+        target: "/api/v1/inventory?locationId=source-store-a&search=00042",
+        cookie: "stocksync.sid=synthetic-associate-cookie",
+      },
+    ])
+    inventory = [{ ...revision4, available: 99 }]
+    const invalid = await open()
+    assert.equal(invalid.stock, undefined)
+    assert.equal(invalid.priceMinor, firstDetail.priceMinor)
+    inventory = [revision4]
+    stockClock++
+    assert.equal((await open()).stock, undefined)
+    assert.equal(
+      availabilityText(currentStock(firstDetail.stock, stockClock)),
+      "Unknown · no stock observation",
+    )
+    inventory = [revision5]
+    const zero = (await open()).stock
     assert.equal(zero?.available, 0)
     assert.equal(zero?.unit, "each")
     assert.equal(zero?.version, 5)
-    assert.equal(zero?.observedAt, "2026-12-04T17:59:00Z")
+    assert.equal(zero?.observedAt, revision5.updatedAt)
+    assert.equal(
+      availabilityText(currentStock(zero, stockClock)),
+      "0 each available",
+    )
+    const obsolete = { ...revision4, updatedAt: revision5.updatedAt }
+    inventory = [obsolete]
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    delay = { seen: entered.resolve, wait: release.promise }
+    const oldRead = open()
+    await Promise.race([
+      entered.promise,
+      oldRead.then(() => assert.fail("Old read did not reach StockSync")),
+    ])
+    inventory = [revision5]
+    try {
+      assert.equal((await open()).stock?.available, 0)
+    } finally {
+      release.resolve()
+    }
+    assert.equal((await oldRead).stock, undefined)
+    inventory = [obsolete]
+    assert.equal((await open()).stock, undefined)
+    inventory = [revision5]
+    status = 403
+    assert.equal((await open()).stock, undefined)
+    assert.equal((await open(stewardToken)).stock, undefined)
+    const beforeDenied = reads.length
     await assert.rejects(
       connected.detail(emptyLocation, first.product.id, associateToken),
       { code: "denied" },
     )
-    assert.equal(upstreamCalls, 1)
+    assert.equal(reads.length, beforeDenied)
 
     const opened = await connected.detail(
       locationId,
@@ -434,15 +557,57 @@ test("V2 source through PostgreSQL HTTP, scoped search and durable command repla
       [locationId],
     )
     assert.deepEqual(durable, { receipts: 6, revision: 6, sessions: 1 })
-    await admin.query(
-      "UPDATE shopsense_catalog.workforce_identities SET revoked_at = now() WHERE issuer = $1 AND subject = $2",
-      [issuer, associateSubject],
-    )
+    status = 200
+    const pendingRead = Promise.withResolvers<void>()
+    const completeRead = Promise.withResolvers<void>()
+    delay = { seen: pendingRead.resolve, wait: completeRead.promise }
+    const revoked = open()
+    await Promise.race([
+      pendingRead.promise,
+      revoked.then(() => assert.fail("Revoked read did not reach StockSync")),
+    ])
+    try {
+      await admin.query(
+        "UPDATE shopsense_catalog.workforce_identities SET revoked_at = now() WHERE issuer = $1 AND subject = $2",
+        [issuer, associateSubject],
+      )
+    } finally {
+      completeRead.resolve()
+    }
+    await assert.rejects(revoked, { code: "unauthenticated" })
     await assert.rejects(connected.me(associateToken), {
       code: "unauthenticated",
     })
+
+    await api.close()
+    api = await service(runtime, { readStock })
+    const signedIn = await api.client.login(associateCredentials)
+    const pendingSignOut = Promise.withResolvers<void>()
+    const finishSignOut = Promise.withResolvers<void>()
+    delay = { seen: pendingSignOut.resolve, wait: finishSignOut.promise }
+    const detailBeforeSignOut = api.client.detail(
+      locationId,
+      first.product.id,
+      signedIn.token,
+    )
+    await Promise.race([
+      pendingSignOut.promise,
+      detailBeforeSignOut.then(() =>
+        assert.fail("Sign-out read did not reach StockSync"),
+      ),
+    ])
+    try {
+      assert.deepEqual(await api.client.logout(signedIn.token), {
+        revoked: true,
+      })
+    } finally {
+      finishSignOut.resolve()
+    }
+    await assert.rejects(detailBeforeSignOut, { code: "unauthenticated" })
   } finally {
     await api?.close()
+    if (producer)
+      await new Promise<void>((resolve) => producer?.close(() => resolve()))
     await runtime?.end()
     await federatedRuntime?.end()
     await admin?.end()

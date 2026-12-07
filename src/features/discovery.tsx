@@ -1,6 +1,12 @@
-import { useFocusEffect } from "@react-navigation/native"
-import { useCallback, useRef, useState } from "react"
-import { FlatList, Pressable, useWindowDimensions, View } from "react-native"
+import { useFocusEffect, useIsFocused } from "@react-navigation/native"
+import { useCallback, useEffect, useRef, useState } from "react"
+import {
+  AppState,
+  FlatList,
+  Pressable,
+  useWindowDimensions,
+  View,
+} from "react-native"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import {
   nameQueryInputLimit,
@@ -14,6 +20,8 @@ import { api, CatalogError } from "../api"
 import {
   availabilityText,
   type CopyKey,
+  currentStock,
+  formatStockTime,
   formatTime,
   price,
   t,
@@ -334,39 +342,87 @@ export function ProductScreen({ route, navigation }: Screen<"Product">) {
   const { locationId, productId, saved } = route.params
   const { session, deny, expire } = useSession()
   const token = session?.token ?? ""
-  const [item, setItem] = useState<Product>()
+  const [detail, setDetail] = useState<{
+    token: string
+    locationId: string
+    item: Product
+  }>()
   const [error, setError] = useState<CopyKey>()
   const activeDetail = useRef<AbortController | null>(null)
   const site = session?.actor.locations.find((site) => site.id === locationId)
   const allowed = Boolean(site)
+  const focused = useIsFocused()
+  const item =
+    detail?.token === token &&
+    detail.locationId === locationId &&
+    detail.item.id === productId
+      ? detail.item
+      : undefined
+  const stock = focused ? currentStock(item?.stock) : undefined
+  const validUntil = stock?.validUntil
+  const hasStock = Boolean(stock)
 
-  const loadDetail = useCallback(() => {
-    if (!allowed || !token) return
-    activeDetail.current?.abort()
-    const current = new AbortController()
-    activeDetail.current = current
-    setItem(undefined)
-    setError(undefined)
-    void api
-      .detail(locationId, productId, token, current.signal)
-      .then((data) => {
-        if (!current.signal.aborted) setItem(data)
-      })
-      .catch((err: unknown) => {
-        if (current.signal.aborted) return
-        if (err instanceof CatalogError && err.code === "unauthenticated")
-          expire(token)
-        else if (err instanceof CatalogError && err.code === "denied")
-          deny(token, locationId)
-        else setError(errorText(err))
-      })
-  }, [allowed, deny, expire, locationId, productId, token])
+  const loadDetail = useCallback(
+    (clear = true) => {
+      if (!allowed || !token) return
+      activeDetail.current?.abort()
+      const current = new AbortController()
+      activeDetail.current = current
+      if (clear) setDetail(undefined)
+      setError(undefined)
+      void api
+        .detail(locationId, productId, token, current.signal)
+        .then((data) => {
+          if (!current.signal.aborted)
+            setDetail({ token, locationId, item: data })
+        })
+        .catch((err: unknown) => {
+          if (current.signal.aborted) return
+          setDetail(undefined)
+          if (err instanceof CatalogError && err.code === "unauthenticated")
+            expire(token)
+          else if (err instanceof CatalogError && err.code === "denied")
+            deny(token, locationId)
+          else setError(errorText(err))
+        })
+    },
+    [allowed, deny, expire, locationId, productId, token],
+  )
   useFocusEffect(
     useCallback(() => {
       loadDetail()
-      return () => activeDetail.current?.abort()
+      const listener = AppState.addEventListener("change", (state) => {
+        if (state === "active") loadDetail()
+        else {
+          activeDetail.current?.abort()
+          setDetail(undefined)
+        }
+      })
+      return () => {
+        listener.remove()
+        activeDetail.current?.abort()
+      }
     }, [loadDetail]),
   )
+  useEffect(() => {
+    if (!validUntil) return
+    const timer = setTimeout(
+      () => {
+        setDetail((current) =>
+          current?.item.stock?.validUntil === validUntil
+            ? { ...current, item: { ...current.item, stock: undefined } }
+            : current,
+        )
+      },
+      Math.max(0, Date.parse(validUntil) - Date.now() + 1),
+    )
+    return () => clearTimeout(timer)
+  }, [validUntil])
+  useEffect(() => {
+    if (!hasStock) return
+    const timer = setInterval(() => loadDetail(false), 15_000)
+    return () => clearInterval(timer)
+  }, [hasStock, loadDetail])
 
   if (!site)
     return (
@@ -380,7 +436,11 @@ export function ProductScreen({ route, navigation }: Screen<"Product">) {
       {error && (
         <>
           <Note warning>{t(error)}</Note>
-          <Action outline label={t("common.retry")} onPress={loadDetail} />
+          <Action
+            outline
+            label={t("common.retry")}
+            onPress={() => loadDetail()}
+          />
         </>
       )}
       {item && (
@@ -402,15 +462,17 @@ export function ProductScreen({ route, navigation }: Screen<"Product">) {
               label="product.aisleDetail"
               value={item.aisle ?? t("product.unrecorded")}
             />
-            <Fact label="product.stock" value={availabilityText(item.stock)} />
-            {item.stock && (
+            <Fact label="product.stock" value={availabilityText(stock)} />
+            {stock && (
               <Fact
                 label="product.stockEvidence"
                 value={t("product.stockObserved", {
-                  onHand: item.stock.onHand,
-                  reserved: item.stock.reserved,
-                  unit: item.stock.unit,
-                  date: formatTime(item.stock.observedAt),
+                  onHand: stock.onHand,
+                  reserved: stock.reserved,
+                  unit: stock.unit,
+                  site: stock.siteId,
+                  version: stock.version,
+                  date: formatStockTime(stock.observedAt),
                 })}
               />
             )}

@@ -1,6 +1,6 @@
 import { z } from "zod"
 import bundle from "../public/shopsense.model.json" with { type: "json" }
-import type { StockObservation } from "../shared/contracts.ts"
+import type { Product, StockObservation } from "../shared/contracts.ts"
 
 export type CopyKey = keyof typeof bundle.locales.en
 
@@ -75,3 +75,14 @@ export function availabilityText(stock: StockObservation | undefined) {
       })
     : t("product.stockUnknown")
 }
+
+export function currentStock(stock: Product["stock"], now = Date.now()) {
+  if (!stock?.validUntil) return undefined
+  return now <= Date.parse(stock.validUntil) ? stock : undefined
+}
+
+export const formatStockTime = (value: string) =>
+  new Intl.DateTimeFormat(locale, {
+    dateStyle: "medium",
+    timeStyle: "medium",
+  }).format(new Date(value))

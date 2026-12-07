@@ -5,6 +5,7 @@ import { apiOrigin } from "../shared/profiles.mjs"
 import { verifyFederation } from "./federated-identity.ts"
 import { createHttpApi } from "./http.ts"
 import { postgresStore } from "./postgres-catalog.ts"
+import { configuredStockSync } from "./stock-sync-config.ts"
 
 function required(name: string) {
   const value = process.env[name]
@@ -17,6 +18,7 @@ function start() {
   if (profile !== "staging" && profile !== "release" && profile !== "rehearsal")
     throw new Error("Select a hosted ShopSense API profile")
   const rehearsal = profile === "rehearsal"
+  const readStock = configuredStockSync(profile)
   const issuer = rehearsal
     ? undefined
     : issuerUrl(required("SHOPSENSE_AUTH_ISSUER"))
@@ -75,6 +77,7 @@ function start() {
   const server = createHttpApi(
     postgresStore(pool, {
       verify: issuer ? verifyFederation(issuer) : undefined,
+      readStock,
     }),
     undefined,
     {
